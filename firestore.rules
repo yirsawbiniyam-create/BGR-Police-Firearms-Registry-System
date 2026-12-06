@@ -1,0 +1,58 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isValidStatus(status) {
+      return status in ['በሂደት ላይ', 'የጸደቀ', 'የተከለከለ', 'የታገደ', 'ገቢ የተደረገ'];
+    }
+
+    function isValidArmoryStatus(status) {
+      return status in ['በስቶር', 'የወጪ ጥያቄ', 'በሰው እጅ', 'የጠፋ', 'የተበላሸ'];
+    }
+
+    // Firearms Licensing & Permit Registry collection
+    match /firearms_records/{recordId} {
+      allow read: if true;
+      allow create, update: if request.resource.data.keys().hasAll(['id', 'serialNumber', 'status'])
+        && isValidStatus(request.resource.data.status);
+      allow delete: if true;
+    }
+
+    // Commission Armory Firearms Inventory
+    match /commission_armory/{weaponId} {
+      allow read: if true;
+      allow create, update: if request.resource.data.keys().hasAll(['id', 'registryNumber', 'serialNumber', 'status'])
+        && isValidArmoryStatus(request.resource.data.status);
+      allow delete: if true;
+    }
+
+    // Ammunition & Magazines Stock
+    match /ammunition_stock/{stockId} {
+      allow read: if true;
+      allow create, update: if request.resource.data.keys().hasAll(['id', 'ammoType']);
+      allow delete: if true;
+    }
+
+    // System Branding & Config collection (Logos, Flags, Stamps, Auth Credentials)
+    match /system_config/{configId} {
+      allow read: if true;
+      allow create, update: if configId in [
+        'branding',
+        'auth_credentials',
+        'asset_policeLogo',
+        'asset_watermarkLogo',
+        'asset_bgrsFlag',
+        'asset_ethiopiaFlag',
+        'asset_officialStampSeal',
+        'asset_approverSig',
+        'asset_registrarSig'
+      ];
+      allow delete: if false;
+    }
+
+    // Deny access to any unknown collections
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
