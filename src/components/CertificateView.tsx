@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import QRCode from 'qrcode';
 import { FirearmRegistration, SystemBranding } from '../types/index.ts';
+import { useSystem } from '../context/SystemContext.tsx';
+import { evaluatePermitExpiry } from '../utils/permitExpiry.ts';
 import { FirearmLifecycleModal } from './FirearmLifecycleModal.tsx';
 import { Printer, Lock, ArrowLeft, User, ArrowRightLeft, Archive } from 'lucide-react';
 
@@ -19,10 +21,13 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
   showActions = true,
   allowPrint = true,
 }) => {
+  const { policeDigitalIds } = useSystem();
   const [certQrUrl, setCertQrUrl] = useState<string>('');
   const [showLifecycleModal, setShowLifecycleModal] = useState<boolean>(false);
+  const expiryEval = evaluatePermitExpiry(registration, policeDigitalIds);
   const isApproved = registration.status === 'የጸደቀ';
-  const isExpired = new Date(registration.expiryDate) < new Date();
+  const isExpired = expiryEval.isExpired;
+  const isPoliceLinked = expiryEval.isPoliceLinked;
   const isSurrendered = registration.status === 'ገቢ የተደረገ' || registration.isSurrendered;
 
   const isCustomPoliceLogo =
@@ -292,8 +297,12 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
                 </div>
                 <div>
                   <span className="font-semibold text-slate-600">የሚያበቃበት፡ </span>
-                  <span className={`font-bold ${isExpired ? 'text-rose-700' : 'text-slate-900'}`}>
-                    {registration.expiryDate} (1 አመት)
+                  <span className={`font-bold ${isExpired ? 'text-rose-700' : isPoliceLinked ? 'text-indigo-900' : 'text-slate-900'}`}>
+                    {isPoliceLinked
+                      ? isExpired
+                        ? `ዲጂታል መታወቂያው አልቋል (${expiryEval.effectiveExpiryDate || '-'})`
+                        : 'በፖሊስ ዲጂታል መታወቂያ የሚታደስ'
+                      : `${registration.expiryDate} (1 አመት)`}
                   </span>
                 </div>
               </div>
@@ -597,7 +606,11 @@ export const CertificateView: React.FC<CertificateViewProps> = ({
                 <b>ያስመዘገበዉ መሳሪያ ወይም ጥይት መጠን ሲቀየር በ15 ቀናት ውስጥ ለፖሊስ ኮሚሽኑ ቀርቦ እንደገና ማስመዝገብ ግዴታ ነዉ፡፡</b>
               </li>
               <li>
-                <b>ይህ የምስክር ወረቀት የጸናው መታወቂያው ከተሰጠበት ቀን ጀምሮ ለ1 (አንድ) ዓመት ብቻ ሲሆን ጊዜው ከማለፉ በፊት መታደስ አለበት፡፡</b>
+                <b>
+                  {isPoliceLinked
+                    ? 'ይህ የምስክር ወረቀት ከባለመሳሪያው የፖሊስ ዲጂታል መታወቂያ ጋር የተያያዘ ስለሆነ ዲጂታል መታወቂያው ሲታደስ አብሮ ይታደሳል፤ የፖሊስ ዲጂታል መታወቂያው ከተቋረጠ ወይም ካለፈ ግን ፈቃዱ አብሮ ይታገዳል።'
+                    : 'ይህ የምስክር ወረቀት የጸናው መታወቂያው ከተሰጠበት ቀን ጀምሮ ለ1 (አንድ) ዓመት ብቻ ሲሆን ጊዜው ከማለፉ በፊት መታደስ አለበት፡፡'}
+                </b>
               </li>
             </ol>
           </div>

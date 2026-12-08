@@ -10,6 +10,9 @@ import {
   AmmunitionStock,
   ArmoryMovementEvent,
   GovernmentVerificationResult,
+  PoliceDigitalIdRecord,
+  PoliceIdFirebaseConfig,
+  RecipientCategory,
 } from '../types/index.ts';
 import { 
   DEFAULT_BGRS_FLAG, 
@@ -22,7 +25,14 @@ import {
   DEFAULT_SAMPLE_PHOTO
 } from '../utils/assets.ts';
 import { convertLogoToWhiteWatermark } from '../utils/watermarkProcessor.ts';
-import { db, partnerDb, isPartnerSyncEnabled } from '../firebase.ts';
+import {
+  db,
+  partnerDb,
+  isPartnerSyncEnabled,
+  envPoliceIdFirebaseConfig,
+  initPoliceIdFirebaseClient,
+  getPoliceIdDb,
+} from '../firebase.ts';
 import { 
   collection, 
   doc, 
@@ -65,6 +75,9 @@ interface SystemContextType {
   records: FirearmRegistration[];
   armoryWeapons: ArmoryWeapon[];
   ammunitionStock: AmmunitionStock[];
+  policeDigitalIds: PoliceDigitalIdRecord[];
+  policeIdConnection: PoliceIdFirebaseConfig;
+  policeIdSyncStatus: 'synced' | 'syncing' | 'offline' | 'internal';
   branding: SystemBranding;
   firestoreStatus: 'synced' | 'syncing' | 'offline';
   partnerSyncStatus: 'synced' | 'syncing' | 'offline' | 'disabled';
@@ -107,6 +120,19 @@ interface SystemContextType {
       grantLicensePermit: boolean;
       requestedBy?: string;
       requesterSignature?: string;
+      recipientCategory?: RecipientCategory;
+      recipientCustomRole?: string;
+      policeDigitalIdNumber?: string;
+      policeIdIssueDate?: string;
+      policeIdExpiryDate?: string;
+      policeIdStatus?: 'ACTIVE' | 'EXPIRED' | 'SUSPENDED';
+      policeIdPhotoUrl?: string;
+      policeIdFrontPhotoUrl?: string;
+      policeIdBackPhotoUrl?: string;
+      faydaIdNumber?: string;
+      faydaFrontPhotoUrl?: string;
+      faydaBackPhotoUrl?: string;
+      expiryLinkedToPoliceId?: boolean;
     }
   ) => boolean;
   approveWeaponDispatch: (
@@ -140,8 +166,38 @@ interface SystemContextType {
     category: string,
     officerName: string,
     reason: string,
-    orderRef?: string
+    orderRef?: string,
+    options?: {
+      scope?: 'FULL_WEAPON' | 'AMMO_ONLY';
+      deductedBullets?: number;
+      deductedMagazines?: number;
+      updatePermitInPrevention?: boolean;
+    }
   ) => boolean;
+  requestAmmoSupplement: (
+    weaponId: string,
+    data: {
+      addBullets: number;
+      addMagazines: number;
+      ammoType: string;
+      reason: string;
+      refLetter?: string;
+      requestedBy?: string;
+      requesterSignature?: string;
+      updatePermitInPrevention?: boolean;
+    }
+  ) => boolean;
+  approveAmmoSupplement: (
+    weaponId: string,
+    approverName?: string,
+    approverSignature?: string
+  ) => boolean;
+  lookupPoliceDigitalId: (digitalIdNumber: string) => Promise<PoliceDigitalIdRecord | null>;
+  addOrUpdatePoliceDigitalId: (
+    data: Omit<PoliceDigitalIdRecord, 'id' | 'updatedAt'> & { id?: string }
+  ) => PoliceDigitalIdRecord;
+  renewPoliceDigitalId: (digitalIdNumber: string, newExpiryDate: string, status?: 'ACTIVE' | 'EXPIRED' | 'SUSPENDED') => boolean;
+  connectPoliceIdDatabase: (config: PoliceIdFirebaseConfig) => Promise<boolean>;
   addOrUpdateAmmunitionStock: (data: Omit<AmmunitionStock, 'id' | 'updatedAt'> & { id?: string }) => AmmunitionStock;
   verifyGovernmentSerial: (serialNumber: string) => GovernmentVerificationResult;
 }
@@ -150,6 +206,8 @@ const STORAGE_KEYS = {
   RECORDS: 'bgrs_firearms_records_v1',
   ARMORY: 'bgrs_commission_armory_v1',
   AMMO: 'bgrs_ammunition_stock_v1',
+  POLICE_IDS: 'bgrs_police_digital_ids_v1',
+  POLICE_ID_CONN: 'bgrs_police_id_connection_v1',
   BRANDING: 'bgrs_armory_branding_v2',
   SESSION: 'bgrs_firearms_session_v1',
   CREDENTIALS: 'bgrs_armory_credentials_v2',
@@ -528,6 +586,84 @@ const INITIAL_SEED_AMMO: AmmunitionStock[] = [
   },
 ];
 
+const INITIAL_SEED_POLICE_IDS: PoliceDigitalIdRecord[] = [
+  {
+    id: 'pol-0001',
+    digitalIdNumber: 'BGRS-POL-0001',
+    fullName: 'ዮናስ ተክሌ ካሳ',
+    rank: 'ዋና ሳጅን',
+    department: 'የልዩ ጥበቃ እና ኦፕሬሽን መምሪያ',
+    zone: 'አሶሳ ዞን',
+    woreda: 'አሶሳ ከተማ',
+    kebele: 'ቀበሌ 01',
+    phoneNumber: '0933776655',
+    bloodGroup: 'O+',
+    photoUrl: DEFAULT_SAMPLE_PHOTO,
+    signatureUrl: DEFAULT_REGISTRAR_SIGNATURE,
+    issueDate: '2025-05-14',
+    expiryDate: '2029-05-14',
+    status: 'ACTIVE',
+    lastRenewedAt: '2026-05-14T08:00:00Z',
+    updatedAt: '2026-05-14T08:00:00Z',
+  },
+  {
+    id: 'pol-0002',
+    digitalIdNumber: 'BGRS-POL-0002',
+    fullName: 'ኢንስፔክተር አለሙ ከበደ',
+    rank: 'ኢንስፔክተር',
+    department: 'የወንጀል መከላከል ዘርፍ',
+    zone: 'አሶሳ ዞን',
+    woreda: 'አሶሳ ከተማ',
+    kebele: 'ቀበሌ 02',
+    phoneNumber: '0911654321',
+    bloodGroup: 'A+',
+    photoUrl: DEFAULT_SAMPLE_PHOTO,
+    signatureUrl: DEFAULT_REGISTRAR_SIGNATURE,
+    issueDate: '2025-01-10',
+    expiryDate: '2028-01-10',
+    status: 'ACTIVE',
+    lastRenewedAt: '2026-01-10T09:00:00Z',
+    updatedAt: '2026-01-10T09:00:00Z',
+  },
+  {
+    id: 'pol-0003',
+    digitalIdNumber: 'BGRS-POL-0003',
+    fullName: 'ረዳት ኢንስፔክተር ቢኒያም ይርሳው',
+    rank: 'ረዳት ኢንስፔክተር',
+    department: 'የክልል አመራር እና ኮሚሽን ጥበቃ',
+    zone: 'አሶሳ ዞን',
+    woreda: 'አሶሳ ከተማ',
+    kebele: 'ቀበሌ 04',
+    phoneNumber: '0927145171',
+    bloodGroup: 'B+',
+    photoUrl: DEFAULT_SAMPLE_PHOTO,
+    signatureUrl: DEFAULT_REGISTRAR_SIGNATURE,
+    issueDate: '2025-10-08',
+    expiryDate: '2028-10-08',
+    status: 'ACTIVE',
+    lastRenewedAt: '2025-10-08T10:00:00Z',
+    updatedAt: '2025-10-08T10:00:00Z',
+  },
+  {
+    id: 'pol-0004',
+    digitalIdNumber: 'BGRS-POL-0004',
+    fullName: 'ሳጅን በላይነህ ሞላ',
+    rank: 'ሳጅን',
+    department: 'መተከል ዞን ፖሊስ መምሪያ',
+    zone: 'መተከል ዞን',
+    woreda: 'ጊልገል በለስ',
+    kebele: 'ቀበሌ 01',
+    phoneNumber: '0918442211',
+    bloodGroup: 'AB+',
+    photoUrl: DEFAULT_SAMPLE_PHOTO,
+    signatureUrl: DEFAULT_REGISTRAR_SIGNATURE,
+    issueDate: '2022-03-01',
+    expiryDate: '2026-03-01',
+    status: 'EXPIRED',
+    updatedAt: '2026-03-02T08:00:00Z',
+  },
+];
+
 const normalizeRecordIdPrefix = (rec: FirearmRegistration): FirearmRegistration => {
   if (rec.idCardNumber && rec.idCardNumber.includes('ቤጌፖ')) {
     return { ...rec, idCardNumber: rec.idCardNumber.replace(/ቤጌፖ/g, 'ቤጉፖ') };
@@ -601,6 +737,35 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     return INITIAL_SEED_AMMO;
   });
 
+  // Police Digital IDs state (auto-synced across Firestore & external Police ID DB)
+  const [policeDigitalIds, setPoliceDigitalIds] = useState<PoliceDigitalIdRecord[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.POLICE_IDS);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {}
+    return INITIAL_SEED_POLICE_IDS;
+  });
+
+  const [policeIdConnection, setPoliceIdConnection] = useState<PoliceIdFirebaseConfig>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.POLICE_ID_CONN);
+      if (saved) {
+        const parsed = JSON.parse(saved) as PoliceIdFirebaseConfig;
+        if (parsed && parsed.enabled && parsed.apiKey && parsed.projectId) {
+          return parsed;
+        }
+      }
+    } catch {}
+    return envPoliceIdFirebaseConfig;
+  });
+
+  const [policeIdSyncStatus, setPoliceIdSyncStatus] = useState<'synced' | 'syncing' | 'offline' | 'internal'>(
+    envPoliceIdFirebaseConfig.enabled ? 'syncing' : 'internal'
+  );
+
   // Branding & Assets state
   const [branding, setBranding] = useState<SystemBranding>(() => {
     try {
@@ -643,15 +808,20 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const ammoPartnerMapRef = useRef<Map<string, AmmunitionStock>>(new Map());
   const ammoPartnerLoadedRef = useRef<boolean>(false);
 
+  const policeIdPrimaryMapRef = useRef<Map<string, PoliceDigitalIdRecord>>(new Map());
+  const policeIdExternalMapRef = useRef<Map<string, PoliceDigitalIdRecord>>(new Map());
+
   // Fast Startup Hydration: Read unlimited-size IndexedDB cache instantly on mount
   useEffect(() => {
     let isMounted = true;
     (async () => {
       try {
-        const [cachedRecords, cachedArmory, cachedAmmo, cachedBranding, cachedCreds] = await Promise.all([
+        const [cachedRecords, cachedArmory, cachedAmmo, cachedPoliceIds, cachedPoliceConn, cachedBranding, cachedCreds] = await Promise.all([
           idbGet<FirearmRegistration[]>('firearms_records'),
           idbGet<ArmoryWeapon[]>('commission_armory'),
           idbGet<AmmunitionStock[]>('ammunition_stock'),
+          idbGet<PoliceDigitalIdRecord[]>('police_digital_ids'),
+          idbGet<PoliceIdFirebaseConfig>('police_id_connection'),
           idbGet<SystemBranding>('armory_branding_v2'),
           idbGet<SystemCredentials>('armory_auth_credentials_v2'),
         ]);
@@ -665,6 +835,12 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           }
           if (cachedAmmo && Array.isArray(cachedAmmo) && cachedAmmo.length > 0) {
             setAmmunitionStock(cachedAmmo);
+          }
+          if (cachedPoliceIds && Array.isArray(cachedPoliceIds) && cachedPoliceIds.length > 0) {
+            setPoliceDigitalIds(cachedPoliceIds);
+          }
+          if (cachedPoliceConn && cachedPoliceConn.projectId) {
+            setPoliceIdConnection(cachedPoliceConn);
           }
           if (cachedBranding && Object.keys(cachedBranding).length > 0) {
             setBranding((prev) => ({
@@ -726,6 +902,15 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 idbSet('armory_auth_credentials_v2', credData);
                 try {
                   localStorage.setItem(STORAGE_KEYS.CREDENTIALS, JSON.stringify(credData));
+                } catch {}
+              }
+            } else if (docSnap.id === 'police_id_connection') {
+              const connData = docSnap.data() as PoliceIdFirebaseConfig;
+              if (connData && typeof connData.enabled === 'boolean') {
+                setPoliceIdConnection(connData);
+                idbSet('police_id_connection', connData);
+                try {
+                  localStorage.setItem(STORAGE_KEYS.POLICE_ID_CONN, JSON.stringify(connData));
                 } catch {}
               }
             } else if (docSnap.id in assetDocMap) {
@@ -1248,6 +1433,259 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (unsubAmmoPartner) unsubAmmoPartner();
     };
   }, []);
+
+  // Police Digital ID Sync (Primary Firestore + Optional External Police Digital ID Firebase DB)
+  const syncMergedPoliceIdsToState = () => {
+    const mergedMap = new Map<string, PoliceDigitalIdRecord>();
+    policeIdPrimaryMapRef.current.forEach((rec, key) => mergedMap.set(key, rec));
+    policeIdExternalMapRef.current.forEach((rec, key) => {
+      const existing = mergedMap.get(key);
+      const rTs = new Date(rec.updatedAt || 0).getTime() || 0;
+      const eTs = existing ? new Date(existing.updatedAt || 0).getTime() || 0 : 0;
+      if (!existing || rTs >= eTs) {
+        mergedMap.set(key, rec);
+      }
+    });
+    const list = Array.from(mergedMap.values()).sort((a, b) =>
+      (a.digitalIdNumber || '').localeCompare(b.digitalIdNumber || '')
+    );
+    if (list.length > 0) {
+      setPoliceDigitalIds(list);
+      idbSet('police_digital_ids', list);
+      try {
+        localStorage.setItem(STORAGE_KEYS.POLICE_IDS, JSON.stringify(list));
+      } catch {}
+    }
+  };
+
+  const normalizeRawPoliceIdDoc = (docId: string, raw: Record<string, any>): PoliceDigitalIdRecord => {
+    const digitalIdNumber = String(
+      raw.digitalIdNumber ||
+        raw.policeIdNumber ||
+        raw.policeDigitalIdNumber ||
+        raw.idNumber ||
+        raw.id_number ||
+        raw.badgeNumber ||
+        raw.badgeId ||
+        raw.memberId ||
+        raw.officerId ||
+        docId
+    ).trim();
+    const expiryDate = String(
+      raw.expiryDate || raw.expiry_date || raw.expiresAt || raw.expireDate || raw.validUntil || raw.validTo || '2028-12-30'
+    );
+    const isPast = new Date(expiryDate) < new Date();
+    const rawStatus = String(raw.status || raw.cardStatus || raw.state || '').toUpperCase();
+    const status: 'ACTIVE' | 'EXPIRED' | 'SUSPENDED' =
+      rawStatus === 'SUSPENDED' || rawStatus === 'REVOKED' || rawStatus === 'INACTIVE' || rawStatus === 'ታግዷል'
+        ? 'SUSPENDED'
+        : rawStatus === 'EXPIRED' || rawStatus === 'ያለፈበት' || isPast
+        ? 'EXPIRED'
+        : 'ACTIVE';
+
+    return {
+      id: String(raw.id || docId),
+      digitalIdNumber,
+      fullName: String(raw.fullName || raw.full_name || raw.amharicName || raw.nameAm || raw.name || ''),
+      rank: String(raw.rank || raw.title || raw.position || 'የፖሊስ አባል'),
+      department: String(raw.department || raw.division || raw.unit || raw.station || 'የቤ/ጉ/ክ ፖሊስ ኮሚሽን'),
+      zone: String(raw.zone || 'አሶሳ ዞን'),
+      woreda: String(raw.woreda || 'አሶሳ ከተማ'),
+      kebele: raw.kebele ? String(raw.kebele) : undefined,
+      phoneNumber: String(raw.phoneNumber || raw.phone || raw.mobile || raw.tel || ''),
+      bloodGroup: raw.bloodGroup || raw.bloodType ? String(raw.bloodGroup || raw.bloodType) : undefined,
+      photoUrl: String(raw.photoUrl || raw.photo || raw.avatar || raw.imageUrl || DEFAULT_SAMPLE_PHOTO),
+      frontCardImageUrl:
+        raw.frontCardImageUrl || raw.frontIdImageUrl || raw.frontImage || raw.frontPhoto || undefined,
+      backCardImageUrl:
+        raw.backCardImageUrl || raw.backIdImageUrl || raw.backImage || raw.backPhoto || undefined,
+      signatureUrl: raw.signatureUrl || raw.signature || undefined,
+      issueDate: String(raw.issueDate || raw.issue_date || raw.issuedAt || '2025-01-01'),
+      expiryDate,
+      status,
+      lastRenewedAt: raw.lastRenewedAt ? String(raw.lastRenewedAt) : undefined,
+      updatedAt: String(raw.updatedAt || new Date().toISOString()),
+    };
+  };
+
+  useEffect(() => {
+    let unsubPrimaryPolice: (() => void) | null = null;
+    const unsubExternalList: Array<() => void> = [];
+    let cancelled = false;
+
+    if (db) {
+      try {
+        unsubPrimaryPolice = onSnapshot(
+          collection(db, 'police_digital_ids'),
+          (snap) => {
+            if (snap.empty) {
+              INITIAL_SEED_POLICE_IDS.forEach((item) => {
+                policeIdPrimaryMapRef.current.set(item.digitalIdNumber.toLowerCase(), item);
+                setDoc(doc(db, 'police_digital_ids', item.id), sanitizeForFirestore(item) as Record<string, any>).catch(() => {});
+              });
+            } else {
+              const nextMap = new Map<string, PoliceDigitalIdRecord>();
+              snap.forEach((d) => {
+                const rec = normalizeRawPoliceIdDoc(d.id, d.data());
+                nextMap.set(rec.digitalIdNumber.toLowerCase(), rec);
+              });
+              policeIdPrimaryMapRef.current = nextMap;
+              syncMergedPoliceIdsToState();
+            }
+          },
+          () => {}
+        );
+      } catch {}
+    }
+
+    (async () => {
+      if (policeIdConnection.enabled && policeIdConnection.apiKey && policeIdConnection.projectId) {
+        setPoliceIdSyncStatus('syncing');
+        const extDb = await initPoliceIdFirebaseClient(policeIdConnection);
+        if (cancelled) return;
+        if (extDb) {
+          const candidateCols = Array.from(
+            new Set([
+              policeIdConnection.collectionName?.trim() || 'police_digital_ids',
+              'police_digital_ids',
+              'digital_ids',
+              'police_members',
+              'officers',
+              'members',
+              'employees',
+              'ids',
+            ])
+          );
+          const perColMaps = new Map<string, Map<string, PoliceDigitalIdRecord>>();
+          const rebuildExternalMap = () => {
+            const combined = new Map<string, PoliceDigitalIdRecord>();
+            perColMaps.forEach((m) => m.forEach((v, k) => combined.set(k, v)));
+            policeIdExternalMapRef.current = combined;
+            setPoliceIdSyncStatus('synced');
+            syncMergedPoliceIdsToState();
+          };
+
+          candidateCols.forEach((colName) => {
+            try {
+              const unsub = onSnapshot(
+                collection(extDb, colName),
+                (snap) => {
+                  const colMap = new Map<string, PoliceDigitalIdRecord>();
+                  snap.forEach((d) => {
+                    const rec = normalizeRawPoliceIdDoc(d.id, d.data());
+                    if (rec.digitalIdNumber && rec.fullName) {
+                      colMap.set(rec.digitalIdNumber.toLowerCase(), rec);
+                    }
+                  });
+                  perColMaps.set(colName, colMap);
+                  rebuildExternalMap();
+                },
+                () => {}
+              );
+              unsubExternalList.push(unsub);
+            } catch {}
+          });
+        } else {
+          setPoliceIdSyncStatus('offline');
+        }
+      } else {
+        setPoliceIdSyncStatus('internal');
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      if (unsubPrimaryPolice) unsubPrimaryPolice();
+      unsubExternalList.forEach((u) => u());
+    };
+  }, [
+    policeIdConnection.enabled,
+    policeIdConnection.apiKey,
+    policeIdConnection.projectId,
+    policeIdConnection.collectionName,
+  ]);
+
+  // Auto-sync Police Digital ID Renewals / Expirations onto linked Firearm Permits & Armory Weapons
+  useEffect(() => {
+    if (!isHydrated || policeDigitalIds.length === 0 || records.length === 0) return;
+
+    const nowIso = new Date().toISOString();
+    const recordUpdates: Array<{ id: string; updates: Partial<FirearmRegistration>; full: FirearmRegistration }> = [];
+
+    for (const rec of records) {
+      const isPoliceLinked = Boolean(
+        rec.expiryLinkedToPoliceId || rec.recipientCategory === 'POLICE_MEMBER' || rec.policeDigitalIdNumber
+      );
+      if (!isPoliceLinked) continue;
+
+      const lookupKey = (rec.policeDigitalIdNumber || rec.nationalIdNumber || '').trim().toLowerCase();
+      if (!lookupKey) continue;
+
+      const liveId = policeDigitalIds.find(
+        (p) => (p.digitalIdNumber || '').trim().toLowerCase() === lookupKey
+      );
+      if (!liveId) continue;
+
+      const needsSync =
+        rec.expiryDate !== liveId.expiryDate ||
+        rec.policeIdExpiryDate !== liveId.expiryDate ||
+        rec.policeIdStatus !== liveId.status ||
+        !rec.expiryLinkedToPoliceId;
+
+      if (needsSync) {
+        const updates: Partial<FirearmRegistration> = {
+          expiryDate: liveId.expiryDate,
+          policeDigitalIdNumber: liveId.digitalIdNumber,
+          policeIdIssueDate: liveId.issueDate,
+          policeIdExpiryDate: liveId.expiryDate,
+          policeIdStatus: liveId.status,
+          expiryLinkedToPoliceId: true,
+          warningNoticeSent: liveId.status === 'ACTIVE' ? false : rec.warningNoticeSent,
+          updatedAt: nowIso,
+        };
+        recordUpdates.push({ id: rec.id, updates, full: { ...rec, ...updates } });
+      }
+    }
+
+    if (recordUpdates.length > 0) {
+      const mapById = new Map(recordUpdates.map((u) => [u.id, u.full]));
+      setRecords((prev) => prev.map((r) => mapById.get(r.id) || r));
+      recordUpdates.forEach(({ id, updates, full }) => {
+        writeRecordToBothDatabases(id, updates, full);
+      });
+    }
+
+    // Also keep ArmoryWeapon policeIdExpiryDate/Status updated
+    const armoryUpdates: ArmoryWeapon[] = [];
+    for (const w of armoryWeapons) {
+      if (!w.policeDigitalIdNumber) continue;
+      const liveId = policeDigitalIds.find(
+        (p) => (p.digitalIdNumber || '').trim().toLowerCase() === w.policeDigitalIdNumber!.trim().toLowerCase()
+      );
+      if (!liveId) continue;
+      if (w.policeIdExpiryDate !== liveId.expiryDate || w.policeIdStatus !== liveId.status) {
+        armoryUpdates.push({
+          ...w,
+          policeIdExpiryDate: liveId.expiryDate,
+          policeIdStatus: liveId.status,
+          updatedAt: nowIso,
+        });
+      }
+    }
+    if (armoryUpdates.length > 0) {
+      const wMap = new Map(armoryUpdates.map((w) => [w.id, w]));
+      setArmoryWeapons((prev) => prev.map((w) => wMap.get(w.id) || w));
+      armoryUpdates.forEach((w) => writeArmoryToBothDatabases(w.id, w));
+    }
+  }, [policeDigitalIds, records, armoryWeapons, isHydrated]);
+
+  useEffect(() => {
+    if (!isHydrated) return;
+    idbSet('police_digital_ids', policeDigitalIds);
+    try {
+      localStorage.setItem(STORAGE_KEYS.POLICE_IDS, JSON.stringify(policeDigitalIds));
+    } catch {}
+  }, [policeDigitalIds, isHydrated]);
 
   // Save armory and ammo locally after hydration
   useEffect(() => {
@@ -2585,6 +3023,19 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       grantLicensePermit: boolean;
       requestedBy?: string;
       requesterSignature?: string;
+      recipientCategory?: RecipientCategory;
+      recipientCustomRole?: string;
+      policeDigitalIdNumber?: string;
+      policeIdIssueDate?: string;
+      policeIdExpiryDate?: string;
+      policeIdStatus?: 'ACTIVE' | 'EXPIRED' | 'SUSPENDED';
+      policeIdPhotoUrl?: string;
+      policeIdFrontPhotoUrl?: string;
+      policeIdBackPhotoUrl?: string;
+      faydaIdNumber?: string;
+      faydaFrontPhotoUrl?: string;
+      faydaBackPhotoUrl?: string;
+      expiryLinkedToPoliceId?: boolean;
     }
   ): boolean => {
     if (!user) return false;
@@ -2594,6 +3045,11 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const now = new Date().toISOString();
     const actor = cleanDispatch.requestedBy || user?.fullName || 'የግምጃ ቤት ባለሙያ';
     const actorSig = cleanDispatch.requesterSignature || branding.defaultRegistrarSignature;
+
+    const categoryDesc =
+      cleanDispatch.recipientCategory === 'POLICE_MEMBER'
+        ? `የፖሊስ አባል (ዲጂታል መታወቂያ፡ ${cleanDispatch.policeDigitalIdNumber || cleanDispatch.issuedToIdNumber || '-'})`
+        : `${cleanDispatch.recipientCustomRole || 'ከፖሊስ ውጪ'} (ፋይዳ፡ ${cleanDispatch.faydaIdNumber || cleanDispatch.issuedToIdNumber || '-'})`;
 
     const event: ArmoryMovementEvent = {
       id: `aevt-${Date.now()}`,
@@ -2608,7 +3064,7 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       magazineCount: cleanDispatch.issuedMagazines,
       ammoType: cleanDispatch.issuedAmmoType,
       referenceLetterNo: cleanDispatch.issueRefLetter,
-      notes: `ለ ${cleanDispatch.issuedToName} (${cleanDispatch.issuedToRankOrRole || ''}) እንዲወጣ ለግዥ እና ንብረት አስተዳደር ሃላፊ ማጽደቂያ ተልኳል፡፡`,
+      notes: `ለ ${cleanDispatch.issuedToName} [${categoryDesc}] እንዲወጣ ለግዥ እና ንብረት አስተዳደር ሃላፊ ማጽደቂያ ተልኳል፡፡`,
     };
 
     const updatedWeapon: ArmoryWeapon = {
@@ -2649,6 +3105,17 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const magsOut = target.issuedMagazines ?? target.magazineCount ?? 0;
     const ammoOutType = target.issuedAmmoType || target.ammoType;
 
+    const isPoliceMember =
+      target.recipientCategory === 'POLICE_MEMBER' ||
+      Boolean(target.policeDigitalIdNumber) ||
+      Boolean(target.expiryLinkedToPoliceId);
+
+    const livePoliceId = target.policeDigitalIdNumber
+      ? policeDigitalIds.find(
+          (p) => (p.digitalIdNumber || '').trim().toLowerCase() === target.policeDigitalIdNumber!.trim().toLowerCase()
+        )
+      : undefined;
+
     const events: ArmoryMovementEvent[] = [
       {
         id: `aevt-${Date.now()}`,
@@ -2670,25 +3137,47 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     let linkedPermit: FirearmRegistration | undefined;
 
     if (target.grantLicensePermit && target.issuedToName) {
-      // Check if an existing permit already exists for this serial or linkedPermitRecordId
       const existingPermit = records.find(
         (r) =>
           r.id === target.linkedPermitRecordId ||
           (r.serialNumber || '').trim().toLowerCase() === (target.serialNumber || '').trim().toLowerCase()
       );
 
+      // Police members link directly to their Police Digital ID expiry/renewal cycle;
+      // Non-police recipients receive Crime Prevention's standard 1-year validity period.
       const nextExpDate = new Date();
       nextExpDate.setFullYear(nextExpDate.getFullYear() + 1);
-      const expStr = nextExpDate.toISOString().split('T')[0];
+      const standardExpStr = nextExpDate.toISOString().split('T')[0];
+      const finalExpiryDate = isPoliceMember
+        ? livePoliceId?.expiryDate || target.policeIdExpiryDate || standardExpStr
+        : standardExpStr;
+      const finalPoliceStatus = livePoliceId?.status || target.policeIdStatus || (isPoliceMember ? 'ACTIVE' : undefined);
+
+      const linkMetadata: Partial<FirearmRegistration> = {
+        recipientCategory: target.recipientCategory || (isPoliceMember ? 'POLICE_MEMBER' : 'NON_POLICE'),
+        recipientCustomRole: target.recipientCustomRole,
+        policeDigitalIdNumber: target.policeDigitalIdNumber,
+        policeIdIssueDate: livePoliceId?.issueDate || target.policeIdIssueDate,
+        policeIdExpiryDate: livePoliceId?.expiryDate || target.policeIdExpiryDate,
+        policeIdStatus: finalPoliceStatus,
+        policeIdFrontPhotoUrl: target.policeIdFrontPhotoUrl,
+        policeIdBackPhotoUrl: target.policeIdBackPhotoUrl,
+        faydaIdNumber: target.faydaIdNumber,
+        faydaFrontPhotoUrl: target.faydaFrontPhotoUrl,
+        faydaBackPhotoUrl: target.faydaBackPhotoUrl,
+        expiryLinkedToPoliceId: isPoliceMember,
+      };
 
       if (existingPermit) {
         const permitUpdates: Partial<FirearmRegistration> = {
+          ...linkMetadata,
           fullName: target.issuedToName,
           phoneNumber: target.issuedToPhone || existingPermit.phoneNumber,
           zone: target.issuedToZone || existingPermit.zone,
           woreda: target.issuedToWoreda || existingPermit.woreda,
           positionRole: target.issuedToRankOrRole || existingPermit.positionRole,
-          nationalIdNumber: target.issuedToIdNumber || existingPermit.nationalIdNumber,
+          nationalIdNumber: target.policeDigitalIdNumber || target.faydaIdNumber || target.issuedToIdNumber || existingPermit.nationalIdNumber,
+          photoUrl: target.policeIdPhotoUrl || existingPermit.photoUrl,
           firearmType: target.firearmType,
           serialNumber: target.serialNumber,
           weaponCode: target.weaponCode,
@@ -2713,7 +3202,7 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           armoryApprovedBy: finalApprover,
           armoryApprovedAt: dateStr,
           needsLicenseCompletion: true,
-          expiryDate: expStr,
+          expiryDate: finalExpiryDate,
           updatedAt: now,
         };
         updateRegistration(existingPermit.id, permitUpdates);
@@ -2721,19 +3210,26 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       } else {
         linkedPermit = addRegistration(
           {
+            ...linkMetadata,
             fullName: target.issuedToName,
             region: 'ቤኒሻንጉል ጉሙዝ',
             zone: target.issuedToZone || 'አሶሳ ዞን',
             woreda: target.issuedToWoreda || 'አሶሳ ከተማ',
-            kebele: 'ቀበሌ 01',
+            kebele: livePoliceId?.kebele || 'ቀበሌ 01',
             houseNumber: '-',
             nationality: 'ኢትዮጵያዊ',
             age: 35,
-            occupation: 'የፖሊስ / የመንግስት አካል',
+            occupation: isPoliceMember
+              ? 'የፖሊስ አባል'
+              : target.recipientCustomRole || 'የመንግስት / ሌላ ተቋም',
             positionRole: target.issuedToRankOrRole || 'ባለመሳሪያ',
             phoneNumber: target.issuedToPhone || '',
-            nationalIdNumber: target.issuedToIdNumber || target.registryNumber,
-            nationalIdIssueDate: dateStr,
+            nationalIdNumber:
+              target.policeDigitalIdNumber ||
+              target.faydaIdNumber ||
+              target.issuedToIdNumber ||
+              target.registryNumber,
+            nationalIdIssueDate: livePoliceId?.issueDate || target.policeIdIssueDate || dateStr,
             firearmType: target.firearmType,
             serialNumber: target.serialNumber,
             weaponCode: target.weaponCode,
@@ -2746,8 +3242,8 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             manufactureYear: target.manufactureYear,
             registrationDate: dateStr,
             registrationPlace: 'አሶሳ',
-            expiryDate: expStr,
-            photoUrl: DEFAULT_SAMPLE_PHOTO,
+            expiryDate: finalExpiryDate,
+            photoUrl: target.policeIdPhotoUrl || DEFAULT_SAMPLE_PHOTO,
             ownerSignature: DEFAULT_REGISTRAR_SIGNATURE,
             registrarName: target.requestedBy || target.registrarName || user?.fullName || 'የግምጃ ቤት ባለሙያ',
             registrarSignature: target.requesterSignature || target.registrarSignature || DEFAULT_REGISTRAR_SIGNATURE,
@@ -2757,7 +3253,9 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             armoryRequesterSignature: target.requesterSignature,
             armoryApprovedBy: finalApprover,
             armoryApprovedAt: dateStr,
-            notes: `ከግምጃ ቤት (${target.registryNumber}) በግዥ እና ንብረት አስተዳደር ሃላፊ ፈቃድ ወጪ ሆኖ ወደ ወንጀል መከላከል የተላከ — ድጋሚ ማጽደቅ አያስፈልግም`,
+            notes: isPoliceMember
+              ? `ከግምጃ ቤት (${target.registryNumber}) በፖሊስ ዲጂታል መታወቂያ (${target.policeDigitalIdNumber}) ወጪ ሆኖ የተላከ — የፈቃድ ጊዜ ከፖሊስ ዲጂታል መታወቂያ ጋር የተያያዘ ነው`
+              : `ከግምጃ ቤት (${target.registryNumber}) በግዥ እና ንብረት አስተዳደር ሃላፊ ፈቃድ ወጪ ሆኖ ወደ ወንጀል መከላከል የተላከ — ድጋሚ ማጽደቅ አያስፈልግም`,
           },
           {
             preApproved: true,
@@ -2788,6 +3286,9 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       status: 'በሰው እጅ',
       bulletCount: bulletsOut,
       magazineCount: magsOut,
+      expiryLinkedToPoliceId: isPoliceMember,
+      policeIdExpiryDate: livePoliceId?.expiryDate || target.policeIdExpiryDate,
+      policeIdStatus: livePoliceId?.status || target.policeIdStatus,
       approvedBy: finalApprover,
       approverSignature: finalSig,
       approvedAt: dateStr,
@@ -3177,7 +3678,13 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     category: string,
     officerName: string,
     reason: string,
-    orderRef?: string
+    orderRef?: string,
+    options?: {
+      scope?: 'FULL_WEAPON' | 'AMMO_ONLY';
+      deductedBullets?: number;
+      deductedMagazines?: number;
+      updatePermitInPrevention?: boolean;
+    }
   ): boolean => {
     if (!user) return false;
     const target = armoryWeapons.find((w) => w.id === weaponId);
@@ -3191,45 +3698,73 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const cleanOrderRef = sanitizeObjectStrings(orderRef || '');
     const ammoT = target.issuedAmmoType || target.ammoType;
 
-    // Clean up ammo stock tracking when weapon leaves active commission strength
+    const scope = options?.scope || 'FULL_WEAPON';
+    const currentHeldBullets =
+      target.status === 'በሰው እጅ' || target.status === 'የወጪ ጥያቄ'
+        ? target.issuedBullets ?? target.bulletCount ?? 0
+        : target.bulletCount || 0;
+    const currentHeldMags =
+      target.status === 'በሰው እጅ' || target.status === 'የወጪ ጥያቄ'
+        ? target.issuedMagazines ?? target.magazineCount ?? 0
+        : target.magazineCount || 0;
+
+    const bulletsToDeduct =
+      options?.deductedBullets !== undefined
+        ? Math.min(currentHeldBullets, Math.max(0, Math.floor(options.deductedBullets)))
+        : currentHeldBullets;
+    const magsToDeduct =
+      options?.deductedMagazines !== undefined
+        ? Math.min(currentHeldMags, Math.max(0, Math.floor(options.deductedMagazines)))
+        : scope === 'FULL_WEAPON'
+        ? currentHeldMags
+        : 0;
+
+    const remainingBullets = Math.max(0, currentHeldBullets - bulletsToDeduct);
+    const remainingMags = Math.max(0, currentHeldMags - magsToDeduct);
+
+    // Adjust ammo stock tracking by the deducted bullets/magazines
     if (target.status === 'በሰው እጅ' || target.status === 'የወጪ ጥያቄ') {
-      const remBullets = target.issuedBullets ?? target.bulletCount ?? 0;
-      const remMags = target.issuedMagazines ?? target.magazineCount ?? 0;
-      if (remBullets > 0 || remMags > 0) {
-        adjustAmmoStock(ammoT, 0, -remBullets, 0, -remMags, cleanActor);
+      if (bulletsToDeduct > 0 || magsToDeduct > 0) {
+        adjustAmmoStock(ammoT, 0, -bulletsToDeduct, 0, -magsToDeduct, cleanActor);
       }
     } else if (target.status === 'በስቶር') {
-      const stBullets = target.bulletCount || 0;
-      const stMags = target.magazineCount || 0;
-      if (stBullets > 0 || stMags > 0) {
-        adjustAmmoStock(ammoT, -stBullets, 0, -stMags, 0, cleanActor);
+      if (bulletsToDeduct > 0 || magsToDeduct > 0) {
+        adjustAmmoStock(ammoT, -bulletsToDeduct, 0, -magsToDeduct, 0, cleanActor);
       }
     }
 
+    const isAmmoOnly = scope === 'AMMO_ONLY';
     const event: ArmoryMovementEvent = {
       id: `aevt-${Date.now()}`,
       action: 'DEDUCTED_FROM_STRENGTH',
-      title: `ከኮሚሽኑ ሃይል ተቀነሰ (${cleanCategory})`,
+      title: isAmmoOnly
+        ? `ጥይት ከሃይል ተቀነሰ (${bulletsToDeduct} ጥይት ተቀንሶ ${remainingBullets} ቀሪ)`
+        : `ከኮሚሽኑ ሃይል ተቀነሰ (${cleanCategory})`,
       date: dateStr,
       timestamp: now,
       actorName: cleanActor,
       recipientName: target.issuedToName,
+      bulletCount: bulletsToDeduct,
+      magazineCount: magsToDeduct,
+      ammoType: ammoT,
       referenceLetterNo: cleanOrderRef || undefined,
-      notes: `${cleanCategory}: ${cleanReason}`,
+      notes: `${cleanCategory}: ${cleanReason} • የነበረው ጥይት ${currentHeldBullets} → የተቀነሰው ${bulletsToDeduct} → ቀሪ ${remainingBullets}`,
     };
 
     const updatedWeapon: ArmoryWeapon = {
       ...target,
-      status: 'ከሃይል የተቀነሰ',
+      status: isAmmoOnly ? target.status : 'ከሃይል የተቀነሰ',
       deductedFromStrengthAt: dateStr,
       deductionCategory: cleanCategory,
       deductionReason: cleanReason,
       deductionOrderRef: cleanOrderRef || undefined,
       deductedBy: cleanActor,
-      issuedBullets: 0,
-      issuedMagazines: 0,
-      bulletCount: 0,
-      magazineCount: 0,
+      lastStrengthDeductedBullets: bulletsToDeduct,
+      lastStrengthDeductedMagazines: magsToDeduct,
+      issuedBullets: isAmmoOnly ? remainingBullets : 0,
+      issuedMagazines: isAmmoOnly ? remainingMags : 0,
+      bulletCount: isAmmoOnly ? remainingBullets : 0,
+      magazineCount: isAmmoOnly ? remainingMags : 0,
       history: [event, ...(target.history || [])],
       updatedAt: now,
     };
@@ -3237,14 +3772,294 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setArmoryWeapons((prev) => prev.map((w) => (w.id === weaponId ? updatedWeapon : w)));
     writeArmoryToBothDatabases(weaponId, updatedWeapon);
 
-    // Suspend linked permit across both systems so Crime Prevention blocks reuse
+    // Sync to Crime Prevention:
+    // - If AMMO_ONLY (or updatePermitInPrevention requested), update remaining bullet count & flag permit for ID/Cert adjustment
+    // - If FULL_WEAPON without permit change request, suspend linked permit across both systems
     if (target.linkedPermitRecordId) {
-      suspendRegistration(
-        target.linkedPermitRecordId,
-        `መሳሪያው ከሃይል ተቀንሷል (${cleanCategory})፡ ${cleanReason}${cleanOrderRef ? ` [ውሳኔ ቁጥር፡ ${cleanOrderRef}]` : ''}`
-      );
+      if (isAmmoOnly || options?.updatePermitInPrevention) {
+        updateRegistration(target.linkedPermitRecordId, {
+          bulletCount: remainingBullets,
+          magazineCount: remainingMags,
+          needsLicenseCompletion: true,
+          notes: `ከሃይል ቅነሳ (${cleanCategory}) በኋላ ቀሪ ጥይት ወደ ${remainingBullets} ተስተካክሏል — መታወቂያና ሰርቲፊኬት በወንጀል መከላከል እንዲስተካከል ተልኳል፡፡`,
+          updatedAt: now,
+        });
+      } else {
+        suspendRegistration(
+          target.linkedPermitRecordId,
+          `መሳሪያው ከሃይል ተቀንሷል (${cleanCategory})፡ ${cleanReason}${cleanOrderRef ? ` [ውሳኔ ቁጥር፡ ${cleanOrderRef}]` : ''}`
+        );
+      }
     }
 
+    return true;
+  };
+
+  const requestAmmoSupplement = (
+    weaponId: string,
+    data: {
+      addBullets: number;
+      addMagazines: number;
+      ammoType: string;
+      reason: string;
+      refLetter?: string;
+      requestedBy?: string;
+      requesterSignature?: string;
+      updatePermitInPrevention?: boolean;
+    }
+  ): boolean => {
+    if (!user) return false;
+    const target = armoryWeapons.find((w) => w.id === weaponId);
+    if (!target || (data.addBullets <= 0 && data.addMagazines <= 0)) return false;
+
+    const now = new Date().toISOString();
+    const actor = sanitizeObjectStrings(data.requestedBy || user.fullName || 'የግምጃ ቤት አድሚን');
+    const actorSig = data.requesterSignature || branding.defaultRegistrarSignature;
+    const cleanReason = sanitizeObjectStrings(data.reason || 'በሃይል ቅነሳ / በስራ ምክንያት ተጨማሪ ጥይት');
+    const cleanRef = sanitizeObjectStrings(data.refLetter || '');
+
+    const event: ArmoryMovementEvent = {
+      id: `aevt-${Date.now()}`,
+      action: 'AMMO_SUPPLEMENT_REQUESTED',
+      title: `ተጨማሪ ጥይት/ካርታ ወጪ ጥያቄ (+${data.addBullets} ጥይት / +${data.addMagazines} ካርታ)`,
+      date: now.split('T')[0],
+      timestamp: now,
+      actorName: actor,
+      actorSignature: actorSig,
+      recipientName: target.issuedToName,
+      bulletCount: data.addBullets,
+      magazineCount: data.addMagazines,
+      ammoType: data.ammoType,
+      referenceLetterNo: cleanRef || undefined,
+      notes: cleanReason,
+    };
+
+    const updatedWeapon: ArmoryWeapon = {
+      ...target,
+      pendingAmmoSupplement: {
+        addBullets: Math.max(0, Math.floor(data.addBullets)),
+        addMagazines: Math.max(0, Math.floor(data.addMagazines)),
+        ammoType: sanitizeObjectStrings(data.ammoType || target.issuedAmmoType || target.ammoType),
+        reason: cleanReason,
+        refLetter: cleanRef || undefined,
+        requestedBy: actor,
+        requesterSignature: actorSig,
+        requestedAt: now,
+        updatePermitInPrevention: data.updatePermitInPrevention ?? true,
+      },
+      history: [event, ...(target.history || [])],
+      updatedAt: now,
+    };
+
+    setArmoryWeapons((prev) => prev.map((w) => (w.id === weaponId ? updatedWeapon : w)));
+    writeArmoryToBothDatabases(weaponId, updatedWeapon);
+    return true;
+  };
+
+  const approveAmmoSupplement = (
+    weaponId: string,
+    approverName?: string,
+    approverSignature?: string
+  ): boolean => {
+    if (user?.role !== 'OFFICIAL') return false;
+    const target = armoryWeapons.find((w) => w.id === weaponId);
+    if (!target || !target.pendingAmmoSupplement) return false;
+
+    const supp = target.pendingAmmoSupplement;
+    const now = new Date().toISOString();
+    const dateStr = now.split('T')[0];
+    const finalApprover = sanitizeObjectStrings(
+      approverName || user.fullName || credentials.official.fullName || 'የግዥ እና ንብረት አስተዳደር ሃላፊ'
+    );
+    const finalSig = approverSignature || branding.defaultApproverSignature;
+
+    const newTotalBullets = (target.issuedBullets ?? target.bulletCount ?? 0) + supp.addBullets;
+    const newTotalMags = (target.issuedMagazines ?? target.magazineCount ?? 0) + supp.addMagazines;
+
+    adjustAmmoStock(
+      supp.ammoType,
+      -supp.addBullets,
+      supp.addBullets,
+      -supp.addMagazines,
+      supp.addMagazines,
+      finalApprover
+    );
+
+    const event: ArmoryMovementEvent = {
+      id: `aevt-${Date.now()}`,
+      action: 'AMMO_SUPPLEMENT_APPROVED',
+      title: `ተጨማሪ ጥይት ወጪ ጸደቀ (+${supp.addBullets} ጥይት → አዲስ ድምር ${newTotalBullets})`,
+      date: dateStr,
+      timestamp: now,
+      actorName: finalApprover,
+      actorSignature: finalSig,
+      recipientName: target.issuedToName,
+      bulletCount: supp.addBullets,
+      magazineCount: supp.addMagazines,
+      ammoType: supp.ammoType,
+      referenceLetterNo: supp.refLetter,
+      notes: `${supp.reason} • ወደ ወንጀል መከላከል መታወቂያ ማስተካከያ ተልኳል`,
+    };
+
+    const updatedWeapon: ArmoryWeapon = {
+      ...target,
+      issuedBullets: newTotalBullets,
+      bulletCount: newTotalBullets,
+      issuedMagazines: newTotalMags,
+      magazineCount: newTotalMags,
+      pendingAmmoSupplement: undefined,
+      history: [event, ...(target.history || [])],
+      updatedAt: now,
+    };
+
+    setArmoryWeapons((prev) => prev.map((w) => (w.id === weaponId ? updatedWeapon : w)));
+    writeArmoryToBothDatabases(weaponId, updatedWeapon);
+
+    if (target.linkedPermitRecordId) {
+      updateRegistration(target.linkedPermitRecordId, {
+        bulletCount: newTotalBullets,
+        magazineCount: newTotalMags,
+        needsLicenseCompletion: supp.updatePermitInPrevention ?? true,
+        notes: `ከግምጃ ቤት በጸደቀ ተጨማሪ ወጪ (+${supp.addBullets} ጥይት) አዲስ ድምር ${newTotalBullets} ጥይት ተስተካክሏል — መታወቂያ/ሰርቲፊኬት በወንጀል መከላከል እንዲታተም ተልኳል`,
+        updatedAt: now,
+      });
+    }
+
+    return true;
+  };
+
+  const lookupPoliceDigitalId = async (digitalIdNumber: string): Promise<PoliceDigitalIdRecord | null> => {
+    const clean = (digitalIdNumber || '').trim().toLowerCase();
+    if (!clean) return null;
+
+    const localMatch = policeDigitalIds.find(
+      (p) => (p.digitalIdNumber || '').trim().toLowerCase() === clean
+    );
+    if (localMatch) return localMatch;
+
+    // Live check across external Police Digital ID DB, primary DB, and partner DB
+    const extDb = getPoliceIdDb();
+    const dbsToCheck: Array<{ client: any; cols: string[] }> = [];
+    if (extDb) {
+      dbsToCheck.push({
+        client: extDb,
+        cols: [
+          policeIdConnection.collectionName?.trim() || 'police_digital_ids',
+          'police_digital_ids',
+          'digital_ids',
+          'police_members',
+          'officers',
+          'members',
+          'employees',
+          'ids',
+        ],
+      });
+    }
+    if (db) dbsToCheck.push({ client: db, cols: ['police_digital_ids'] });
+    if (partnerDb) dbsToCheck.push({ client: partnerDb, cols: ['police_digital_ids'] });
+
+    for (const target of dbsToCheck) {
+      for (const colName of Array.from(new Set(target.cols))) {
+        try {
+          const snap = await getDocs(collection(target.client, colName));
+          let matched: PoliceDigitalIdRecord | null = null;
+          snap.forEach((d) => {
+            const norm = normalizeRawPoliceIdDoc(d.id, d.data());
+            if (norm.digitalIdNumber.toLowerCase() === clean) {
+              matched = norm;
+            }
+          });
+          if (matched) {
+            setPoliceDigitalIds((prev) => {
+              const exists = prev.some(
+                (p) => p.digitalIdNumber.toLowerCase() === matched!.digitalIdNumber.toLowerCase()
+              );
+              return exists
+                ? prev.map((p) =>
+                    p.digitalIdNumber.toLowerCase() === matched!.digitalIdNumber.toLowerCase() ? matched! : p
+                  )
+                : [matched!, ...prev];
+            });
+            return matched;
+          }
+        } catch {}
+      }
+    }
+
+    return null;
+  };
+
+  const addOrUpdatePoliceDigitalId = (
+    data: Omit<PoliceDigitalIdRecord, 'id' | 'updatedAt'> & { id?: string }
+  ): PoliceDigitalIdRecord => {
+    const clean = sanitizeObjectStrings(data);
+    const now = new Date().toISOString();
+    const existing = policeDigitalIds.find(
+      (p) =>
+        (clean.id && p.id === clean.id) ||
+        p.digitalIdNumber.trim().toLowerCase() === clean.digitalIdNumber.trim().toLowerCase()
+    );
+
+    const record: PoliceDigitalIdRecord = {
+      ...clean,
+      id: existing?.id || `pol-${Date.now()}`,
+      updatedAt: now,
+    };
+
+    setPoliceDigitalIds((prev) =>
+      existing ? prev.map((p) => (p.id === existing.id ? record : p)) : [record, ...prev]
+    );
+
+    if (db) {
+      setDoc(doc(db, 'police_digital_ids', record.id), sanitizeForFirestore(record) as Record<string, any>, {
+        merge: true,
+      }).catch(() => {});
+    }
+    const extDb = getPoliceIdDb();
+    if (extDb) {
+      const colName = policeIdConnection.collectionName?.trim() || 'police_digital_ids';
+      setDoc(doc(extDb, colName, record.id), sanitizeForFirestore(record) as Record<string, any>, {
+        merge: true,
+      }).catch(() => {});
+    }
+
+    return record;
+  };
+
+  const renewPoliceDigitalId = (
+    digitalIdNumber: string,
+    newExpiryDate: string,
+    status: 'ACTIVE' | 'EXPIRED' | 'SUSPENDED' = 'ACTIVE'
+  ): boolean => {
+    const clean = (digitalIdNumber || '').trim().toLowerCase();
+    const existing = policeDigitalIds.find((p) => p.digitalIdNumber.trim().toLowerCase() === clean);
+    if (!existing) return false;
+    const now = new Date().toISOString();
+    addOrUpdatePoliceDigitalId({
+      ...existing,
+      expiryDate: newExpiryDate,
+      status,
+      lastRenewedAt: status === 'ACTIVE' ? now : existing.lastRenewedAt,
+    });
+    return true;
+  };
+
+  const connectPoliceIdDatabase = async (config: PoliceIdFirebaseConfig): Promise<boolean> => {
+    setPoliceIdConnection(config);
+    idbSet('police_id_connection', config);
+    try {
+      localStorage.setItem(STORAGE_KEYS.POLICE_ID_CONN, JSON.stringify(config));
+    } catch {}
+    if (db) {
+      await setDoc(doc(db, 'system_config', 'police_id_connection'), sanitizeForFirestore(config) as Record<string, any>, {
+        merge: true,
+      }).catch(() => {});
+    }
+    if (config.enabled) {
+      const client = await initPoliceIdFirebaseClient(config);
+      return Boolean(client);
+    }
+    await initPoliceIdFirebaseClient(config);
     return true;
   };
 
@@ -3353,6 +4168,9 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         records,
         armoryWeapons,
         ammunitionStock,
+        policeDigitalIds,
+        policeIdConnection,
+        policeIdSyncStatus,
         branding,
         firestoreStatus,
         partnerSyncStatus,
@@ -3387,6 +4205,12 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         repairArmoryWeapon,
         recordDutyShotsFired,
         deductWeaponFromStrength,
+        requestAmmoSupplement,
+        approveAmmoSupplement,
+        lookupPoliceDigitalId,
+        addOrUpdatePoliceDigitalId,
+        renewPoliceDigitalId,
+        connectPoliceIdDatabase,
         addOrUpdateAmmunitionStock,
         verifyGovernmentSerial,
       }}

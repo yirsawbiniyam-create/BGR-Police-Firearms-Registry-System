@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useSystem } from '../context/SystemContext.tsx';
+import { evaluatePermitExpiry } from '../utils/permitExpiry.ts';
 import { 
   Shield, 
   AlertTriangle, 
@@ -41,6 +42,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
     records,
     armoryWeapons,
     ammunitionStock,
+    policeDigitalIds,
     credentials,
     branding,
     user,
@@ -78,14 +80,17 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const totalBullets = records.reduce((sum, r) => sum + (Number(r.bulletCount) || 0), 0);
   const totalMagazines = records.reduce((sum, r) => sum + (Number(r.magazineCount) || 0), 0);
 
-  // Expired records (expiryDate < today)
+  // Expired records (Police Digital ID-linked permits follow Police ID validity rather than fixed 1-yr timer)
   const expiredRecords = records.filter(r => {
-    return new Date(r.expiryDate) < today;
+    return evaluatePermitExpiry(r, policeDigitalIds, today).isExpired;
   });
 
-  // Expiring soon (within 30 days)
+  // Expiring soon (within 30 days) — uses effectiveExpiryDate for Police-linked permits
   const expiringSoonRecords = records.filter(r => {
-    const exp = new Date(r.expiryDate);
+    const evalRes = evaluatePermitExpiry(r, policeDigitalIds, today);
+    if (evalRes.isExpired || !evalRes.effectiveExpiryDate) return false;
+    const exp = new Date(evalRes.effectiveExpiryDate);
+    if (isNaN(exp.getTime())) return false;
     const diffDays = Math.ceil((exp.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
     return diffDays >= 0 && diffDays <= 30;
   });
@@ -395,13 +400,18 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {expiredRecords.map(r => (
+                {expiredRecords.map(r => {
+                  const expiryEval = evaluatePermitExpiry(r, policeDigitalIds, today);
+                  return (
                   <tr key={r.id} className="hover:bg-slate-50">
                     <td className="py-3 font-mono font-bold text-[#0B2240]">{r.idCardNumber}</td>
                     <td className="py-3 font-bold text-slate-900">{r.fullName}</td>
                     <td className="py-3 text-slate-700">{r.firearmType}</td>
                     <td className="py-3 font-mono text-slate-700">{r.serialNumber}</td>
-                    <td className="py-3 font-semibold text-rose-700 tabular-nums">{r.expiryDate} (ያለፈበት)</td>
+                    <td className="py-3 font-semibold text-rose-700 tabular-nums">
+                      {expiryEval.effectiveExpiryDate || r.expiryDate}{' '}
+                      {expiryEval.isPoliceLinked ? '(ዲጂታል መታወቂያ ያበቃ)' : '(ያለፈበት)'}
+                    </td>
                     <td className="py-3 text-right">
                       <div className="flex items-center justify-end gap-2">
                         <button
@@ -430,7 +440,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

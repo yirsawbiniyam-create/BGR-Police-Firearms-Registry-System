@@ -86,6 +86,41 @@ export interface FirearmLifecycleEvent {
   notes?: string;
 }
 
+export type RecipientCategory = 'POLICE_MEMBER' | 'NON_POLICE';
+
+export interface PoliceDigitalIdRecord {
+  id: string;
+  digitalIdNumber: string;       // e.g. BGRS-POL-0001
+  fullName: string;
+  rank: string;                  // ማዕረግ e.g. ኢንስፔክተር, ዋና ሳጅን
+  department: string;            // የስራ ክፍል / መምሪያ
+  zone: string;
+  woreda: string;
+  kebele?: string;
+  phoneNumber: string;
+  bloodGroup?: string;
+  photoUrl: string;
+  frontCardImageUrl?: string;    // Optional uploaded front card scan
+  backCardImageUrl?: string;     // Optional uploaded back card scan
+  signatureUrl?: string;
+  issueDate: string;
+  expiryDate: string;            // Linked firearm permit tracks this date
+  status: 'ACTIVE' | 'EXPIRED' | 'SUSPENDED';
+  lastRenewedAt?: string;
+  updatedAt: string;
+}
+
+export interface PoliceIdFirebaseConfig {
+  enabled: boolean;
+  apiKey: string;
+  authDomain: string;
+  projectId: string;
+  storageBucket: string;
+  messagingSenderId: string;
+  appId: string;
+  collectionName?: string;
+}
+
 export interface FirearmRegistration {
   id: string;
   // Registrant Info (የባለመሳሪያው መረጃ)
@@ -121,7 +156,7 @@ export interface FirearmRegistration {
   // Registration & Validation Details
   registrationDate: string;        // የተመዘገበበት ቀንና ዓ/ም
   registrationPlace: string;       // የተመዘገበበት ቦታ (e.g., አሶሳ)
-  expiryDate: string;              // የሚታደስበት ጊዜ (1 year from issue)
+  expiryDate: string;              // የሚታደስበት ጊዜ (1 year for non-police; linked to Police Digital ID for police)
   
   // Signatures and Photos
   photoUrl: string;                // ጉርድ ፎቶ 3x4
@@ -161,6 +196,20 @@ export interface FirearmRegistration {
   needsLicenseCompletion?: boolean; // Sent from Armory dispatch for Licensing Officer to complete photo & details
   ammoType?: string;                // Caliber / Ammo type
 
+  // Recipient Type & Police Digital ID / Fayda Verification Link
+  recipientCategory?: RecipientCategory;
+  recipientCustomRole?: string;
+  policeDigitalIdNumber?: string;
+  policeIdIssueDate?: string;
+  policeIdExpiryDate?: string;
+  policeIdStatus?: 'ACTIVE' | 'EXPIRED' | 'SUSPENDED';
+  policeIdFrontPhotoUrl?: string;
+  policeIdBackPhotoUrl?: string;
+  faydaIdNumber?: string;
+  faydaFrontPhotoUrl?: string;
+  faydaBackPhotoUrl?: string;
+  expiryLinkedToPoliceId?: boolean;
+
   // Audit trail of all weapon surrenders, swaps, ammo adjustments
   lifecycleHistory?: FirearmLifecycleEvent[];
 
@@ -186,6 +235,8 @@ export interface ArmoryMovementEvent {
     | 'RETURNED_TO_STORE'
     | 'SHOTS_FIRED'
     | 'DEDUCTED_FROM_STRENGTH'
+    | 'AMMO_SUPPLEMENT_REQUESTED'
+    | 'AMMO_SUPPLEMENT_APPROVED'
     | 'MARKED_LOST'
     | 'MARKED_DAMAGED'
     | 'REPAIRED_TO_STORE'
@@ -227,6 +278,20 @@ export interface ArmoryWeapon {
   registeredDate: string;
 
   // Dispatch / Custody Info
+  recipientCategory?: RecipientCategory;
+  recipientCustomRole?: string;
+  policeDigitalIdNumber?: string;
+  policeIdIssueDate?: string;
+  policeIdExpiryDate?: string;
+  policeIdStatus?: 'ACTIVE' | 'EXPIRED' | 'SUSPENDED';
+  policeIdPhotoUrl?: string;
+  policeIdFrontPhotoUrl?: string;
+  policeIdBackPhotoUrl?: string;
+  faydaIdNumber?: string;
+  faydaFrontPhotoUrl?: string;
+  faydaBackPhotoUrl?: string;
+  expiryLinkedToPoliceId?: boolean;
+
   issuedToName?: string;
   issuedToPhone?: string;
   issuedToRankOrRole?: string;
@@ -259,10 +324,23 @@ export interface ArmoryWeapon {
   damageReportedAt?: string;
   damageReason?: string;
   deductedFromStrengthAt?: string;
-  deductionCategory?: string;     // ተወስዷል / ወድሟል / በውሳኔ ከሃይል ተቀንሷል
+  deductionCategory?: string;     // ተወስዷል / ወድሟል / በውሳኔ ከሃይል ተቀነሰ
   deductionReason?: string;
   deductionOrderRef?: string;
   deductedBy?: string;
+  lastStrengthDeductedBullets?: number;
+  lastStrengthDeductedMagazines?: number;
+  pendingAmmoSupplement?: {
+    addBullets: number;
+    addMagazines: number;
+    ammoType: string;
+    reason: string;
+    refLetter?: string;
+    requestedBy: string;
+    requesterSignature?: string;
+    requestedAt: string;
+    updatePermitInPrevention?: boolean;
+  };
   notes?: string;
   history?: ArmoryMovementEvent[];
   createdAt: string;

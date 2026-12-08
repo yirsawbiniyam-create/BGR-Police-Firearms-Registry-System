@@ -1,7 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useSystem } from '../context/SystemContext.tsx';
-import { ArmoryWeapon, FirearmRegistration } from '../types/index.ts';
+import {
+  ArmoryWeapon,
+  FirearmRegistration,
+  PoliceDigitalIdRecord,
+  RecipientCategory,
+} from '../types/index.ts';
 import { SignatureModal } from './SignatureModal.tsx';
+import { PoliceDigitalIdPreview } from './PoliceDigitalIdPreview.tsx';
+import { compressImage } from '../utils/imageCompressor.ts';
 import {
   Send,
   ShieldCheck,
@@ -13,9 +20,16 @@ import {
   Search,
   PackageOpen,
   ArrowRight,
+  ArrowLeft,
   AlertCircle,
   Lock,
   UserCheck,
+  BadgeCheck,
+  Users,
+  Upload,
+  Sparkles,
+  Image as ImageIcon,
+  X,
 } from 'lucide-react';
 
 const CUSTOM_OPTION = '__CUSTOM__';
@@ -39,7 +53,15 @@ export const DispatchFormView: React.FC<DispatchFormViewProps> = ({
   onNavigateToApproval,
   onNavigateToArmory,
 }) => {
-  const { user, armoryWeapons, records, branding, requestWeaponDispatch } = useSystem();
+  const {
+    user,
+    armoryWeapons,
+    records,
+    branding,
+    policeDigitalIds,
+    lookupPoliceDigitalId,
+    requestWeaponDispatch,
+  } = useSystem();
   const isOfficial = user?.role === 'OFFICIAL';
 
   const inStoreWeapons = useMemo(
@@ -80,7 +102,24 @@ export const DispatchFormView: React.FC<DispatchFormViewProps> = ({
     [inStoreWeapons, selectedWeaponId]
   );
 
-  // Form fields
+  // =========================================================================
+  // RECIPIENT CATEGORY & VERIFICATION GATE STATE
+  // =========================================================================
+  const [recipientCategory, setRecipientCategory] = useState<RecipientCategory | null>(null);
+  const [recipientCustomRole, setRecipientCustomRole] = useState('');
+  const [policeIdQuery, setPoliceIdQuery] = useState('');
+  const [isLookingUpPoliceId, setIsLookingUpPoliceId] = useState(false);
+  const [verifiedPoliceId, setVerifiedPoliceId] = useState<PoliceDigitalIdRecord | null>(null);
+  const [policeLookupError, setPoliceLookupError] = useState<string | null>(null);
+
+  const [faydaIdNumber, setFaydaIdNumber] = useState('');
+  const [faydaFrontPhotoUrl, setFaydaFrontPhotoUrl] = useState('');
+  const [faydaBackPhotoUrl, setFaydaBackPhotoUrl] = useState('');
+  const [nonPoliceGateError, setNonPoliceGateError] = useState<string | null>(null);
+
+  const [gateConfirmed, setGateConfirmed] = useState(false);
+
+  // Dispatch Form fields
   const [issuedToName, setIssuedToName] = useState('');
   const [issuedToPhone, setIssuedToPhone] = useState('');
   const [issuedToRank, setIssuedToRank] = useState('');
@@ -138,6 +177,99 @@ export const DispatchFormView: React.FC<DispatchFormViewProps> = ({
     }
   }, [user?.fullName]);
 
+  const resetGate = () => {
+    setGateConfirmed(false);
+    setVerifiedPoliceId(null);
+    setPoliceLookupError(null);
+    setNonPoliceGateError(null);
+  };
+
+  const handleSelectCategory = (cat: RecipientCategory) => {
+    setRecipientCategory(cat);
+    setGateConfirmed(false);
+    setVerifiedPoliceId(null);
+    setPoliceLookupError(null);
+    setNonPoliceGateError(null);
+    setFormBanner(null);
+  };
+
+  const handleLookupPoliceId = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    setPoliceLookupError(null);
+    setVerifiedPoliceId(null);
+    const trimmed = policeIdQuery.trim();
+    if (!trimmed) {
+      setPoliceLookupError('እባክዎ የፖሊስ ዲጂታል መታወቂያ ቁጥር ያስገቡ (ለምሳሌ BGRS-POL-0001)፡፡');
+      return;
+    }
+
+    setIsLookingUpPoliceId(true);
+    try {
+      const found = await lookupPoliceDigitalId(trimmed);
+      if (!found) {
+        setPoliceLookupError(
+          `በቁጥር "${trimmed}" የተመዘገበ የፖሊስ ዲጂታል መታወቂያ አልተገኘም፡፡ ቁጥሩን ያረጋግጡ ወይም በቅንብሮች ውስጥ ይመዝግቡ፡፡`
+        );
+      } else {
+        setVerifiedPoliceId(found);
+      }
+    } finally {
+      setIsLookingUpPoliceId(false);
+    }
+  };
+
+  const handleProceedWithPoliceId = () => {
+    if (!verifiedPoliceId) return;
+    setIssuedToName(verifiedPoliceId.fullName || '');
+    setIssuedToPhone(verifiedPoliceId.phoneNumber || '');
+    setIssuedToRank(
+      [verifiedPoliceId.rank, verifiedPoliceId.department].filter(Boolean).join(' — ')
+    );
+    if (ZONE_OPTIONS.includes(verifiedPoliceId.zone)) {
+      setIssuedToZoneSelect(verifiedPoliceId.zone);
+      setIssuedToZoneCustom('');
+    } else if (verifiedPoliceId.zone) {
+      setIssuedToZoneSelect(CUSTOM_OPTION);
+      setIssuedToZoneCustom(verifiedPoliceId.zone);
+    }
+    setIssuedToWoreda(verifiedPoliceId.woreda || '');
+    setIssuedToIdNumber(verifiedPoliceId.digitalIdNumber);
+    setGateConfirmed(true);
+  };
+
+  const handleFaydaPhotoUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    side: 'front' | 'back'
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const compressed = await compressImage(file, 900, 700, 0.85);
+      if (side === 'front') setFaydaFrontPhotoUrl(compressed);
+      else setFaydaBackPhotoUrl(compressed);
+      setNonPoliceGateError(null);
+    } catch {
+      setNonPoliceGateError('የፋይዳ መታወቂያ ፎቶ መጫን አልተቻለም፤ እባክዎ ሌላ ፎቶ ይምረጡ፡፡');
+    }
+  };
+
+  const handleProceedNonPolice = () => {
+    setNonPoliceGateError(null);
+    if (!faydaIdNumber.trim()) {
+      setNonPoliceGateError('እባክዎ የተረካቢውን የፋይዳ / ብሄራዊ ዲጂታል መታወቂያ ቁጥር ያስገቡ!');
+      return;
+    }
+    if (!faydaFrontPhotoUrl || !faydaBackPhotoUrl) {
+      setNonPoliceGateError('እባክዎ የፋይዳ መታወቂያ የፊት እና የኋላ ፎቶ ከጋለሪ ይጫኑ!');
+      return;
+    }
+    setIssuedToIdNumber(faydaIdNumber.trim());
+    if (recipientCustomRole.trim()) {
+      setIssuedToRank(recipientCustomRole.trim());
+    }
+    setGateConfirmed(true);
+  };
+
   const findLinkedPermit = (w: ArmoryWeapon): FirearmRegistration | undefined => {
     if (w.linkedPermitRecordId) {
       const byId = records.find((r) => r.id === w.linkedPermitRecordId);
@@ -151,7 +283,9 @@ export const DispatchFormView: React.FC<DispatchFormViewProps> = ({
   const filteredDispatched = useMemo(() => {
     return dispatchedWeapons.filter((w) => {
       const linked = findLinkedPermit(w);
-      const isIssuedId = Boolean(w.printedInLicensing || (linked && linked.armoryApproved && linked.needsLicenseCompletion === false));
+      const isIssuedId = Boolean(
+        w.printedInLicensing || (linked && linked.armoryApproved && linked.needsLicenseCompletion === false)
+      );
       if (dispatchedFilter === 'pending') return w.status === 'የወጪ ጥያቄ';
       if (dispatchedFilter === 'sent') return w.status === 'በሰው እጅ' && !isIssuedId;
       if (dispatchedFilter === 'issued') return w.status === 'በሰው እጅ' && isIssuedId;
@@ -165,6 +299,11 @@ export const DispatchFormView: React.FC<DispatchFormViewProps> = ({
 
     if (!selectedWeapon) {
       setFormBanner({ type: 'error', text: 'በስቶር ውስጥ ለወጪ ዝግጁ የሆነ መሳሪያ የለም፡፡ መጀመሪያ ወደ ግምጃ ቤት ይመዝግቡ፡፡' });
+      return;
+    }
+
+    if (!recipientCategory || !gateConfirmed) {
+      setFormBanner({ type: 'error', text: 'መጀመሪያ የተረካቢውን አይነት (ፖሊስ ወይም ከፖሊስ ውጪ) እና መታወቂያ ያረጋግጡ!' });
       return;
     }
 
@@ -202,6 +341,19 @@ export const DispatchFormView: React.FC<DispatchFormViewProps> = ({
       grantLicensePermit,
       requestedBy: requestedBy.trim(),
       requesterSignature,
+      recipientCategory,
+      recipientCustomRole: recipientCategory === 'NON_POLICE' ? recipientCustomRole.trim() || undefined : undefined,
+      policeDigitalIdNumber: verifiedPoliceId?.digitalIdNumber,
+      policeIdIssueDate: verifiedPoliceId?.issueDate,
+      policeIdExpiryDate: verifiedPoliceId?.expiryDate,
+      policeIdStatus: verifiedPoliceId?.status,
+      policeIdPhotoUrl: verifiedPoliceId?.photoUrl,
+      policeIdFrontPhotoUrl: verifiedPoliceId?.frontCardImageUrl,
+      policeIdBackPhotoUrl: verifiedPoliceId?.backCardImageUrl,
+      faydaIdNumber: recipientCategory === 'NON_POLICE' ? faydaIdNumber.trim() : undefined,
+      faydaFrontPhotoUrl: recipientCategory === 'NON_POLICE' ? faydaFrontPhotoUrl : undefined,
+      faydaBackPhotoUrl: recipientCategory === 'NON_POLICE' ? faydaBackPhotoUrl : undefined,
+      expiryLinkedToPoliceId: recipientCategory === 'POLICE_MEMBER',
     });
 
     if (ok) {
@@ -216,6 +368,14 @@ export const DispatchFormView: React.FC<DispatchFormViewProps> = ({
       setIssuedToIdNumber('');
       setIssueRefLetter('');
       setRequesterSignature('');
+      setPoliceIdQuery('');
+      setVerifiedPoliceId(null);
+      setFaydaIdNumber('');
+      setFaydaFrontPhotoUrl('');
+      setFaydaBackPhotoUrl('');
+      setRecipientCustomRole('');
+      setRecipientCategory(null);
+      setGateConfirmed(false);
     } else {
       setFormBanner({ type: 'error', text: 'ወጪውን መላክ አልተቻለም፤ እባክዎ እንደገና ይሞክሩ፡፡' });
     }
@@ -224,6 +384,11 @@ export const DispatchFormView: React.FC<DispatchFormViewProps> = ({
   const inputCls =
     'w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-xs text-slate-900 placeholder-slate-400 focus:bg-white focus:border-[#0B2240] focus:outline-none';
   const labelCls = 'block text-[11px] font-bold text-slate-700 mb-1';
+
+  const isVerifiedPoliceValid = verifiedPoliceId
+    ? verifiedPoliceId.status === 'ACTIVE' &&
+      (!verifiedPoliceId.expiryDate || new Date(verifiedPoliceId.expiryDate) >= new Date())
+    : false;
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8 space-y-6">
@@ -238,7 +403,7 @@ export const DispatchFormView: React.FC<DispatchFormViewProps> = ({
               የግምጃ ቤት መሳሪያ ወጪ ማድረጊያ ፎርም (Armory Dispatch Form)
             </h1>
             <p className="text-xs text-slate-600 mt-0.5">
-              {branding.processNameAm} — የግምጃ ቤት አድሚን ወጪውን በስምና ፊርማ ሞልቶ ለሃላፊ ይልካል፤ ሃላፊው ሲያጸድቁ ቀጥታ ወደ ወንጀል መከላከል መታወቂያ ክፍል ይላካል
+              {branding.processNameAm} — መጀመሪያ የፖሊስ አባል ወይም ከፖሊስ ውጪ መሆኑን በዲጂታል / ፋይዳ መታወቂያ አረጋግጦ ወደ ወጪ ፎርም ይገባል
             </p>
           </div>
         </div>
@@ -270,9 +435,9 @@ export const DispatchFormView: React.FC<DispatchFormViewProps> = ({
             1
           </span>
           <div>
-            <p className="font-bold text-[#0B2240]">ግምጃ ቤት አድሚን ወጪ ይሞላል</p>
+            <p className="font-bold text-[#0B2240]">ተረካቢ መለየት (ፖሊስ / ሌሎች)</p>
             <p className="text-[11px] text-slate-600">
-              የተረካቢ መረጃ፣ መሳሪያ እና የራሱን ስምና ዲጂታል ፊርማ ሞልቶ ለግዥ እና ንብረት ሃላፊ ይልካል
+              ለፖሊስ በዲጂታል መታወቂያ ፊትና ኋላ ማረጋገጥ (ያለ 1-አመት ኤክስፓየር)፤ ከፖሊስ ውጪ በፋይዳ ፊትና ኋላ ፎቶ መመዝገብ
             </p>
           </div>
         </div>
@@ -294,7 +459,7 @@ export const DispatchFormView: React.FC<DispatchFormViewProps> = ({
           <div>
             <p className="font-bold text-emerald-900">ወንጀል መከላከል መታወቂያ ያትማል</p>
             <p className="text-[11px] text-emerald-800/80">
-              መከላከል ድጋሚ ማጽደቅ ሳይጠበቅ ፎቶ ሞልቶ ያትማል፤ የታተመው መታወቂያ እዚህ ወጪ ዝርዝር ላይ ይታያል
+              የፖሊስ አባል ሽጉጥ/መሳሪያ ኤክስፓየሩ ከፖሊስ ዲጂታል መታወቂያው ጋር በቀጥታ ተሳስሮ ይታደሳል
             </p>
           </div>
         </div>
@@ -346,7 +511,7 @@ export const DispatchFormView: React.FC<DispatchFormViewProps> = ({
               />
             </div>
 
-            <div className="space-y-2 max-h-[540px] overflow-y-auto pr-1 flex-1">
+            <div className="space-y-2 max-h-[600px] overflow-y-auto pr-1 flex-1">
               {filteredStoreWeapons.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center text-xs text-slate-500">
                   በስቶር ውስጥ ለወጪ ዝግጁ የሆነ መሳሪያ አልተገኘም፡፡
@@ -386,12 +551,12 @@ export const DispatchFormView: React.FC<DispatchFormViewProps> = ({
             </div>
           </div>
 
-          {/* RIGHT: Complete Dispatch Form + Admin Signature */}
-          <div className="lg:col-span-8 rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3.5 mb-4">
+          {/* RIGHT: Recipient Gate + Complete Dispatch Form */}
+          <div className="lg:col-span-8 rounded-2xl border border-slate-200 bg-white p-6 shadow-xs space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3.5">
               <div>
                 <h2 className="text-sm font-black text-[#0B2240]">
-                  2. የወጪ መረጃ፣ የተረካቢ ዝርዝር እና የአድሚን ፊርማ
+                  2. የተረካቢ አይነት ማረጋገጫ እና የወጪ መረጃ ፎርም
                 </h2>
                 {selectedWeapon && (
                   <p className="text-[11px] text-slate-600 mt-0.5">
@@ -401,11 +566,21 @@ export const DispatchFormView: React.FC<DispatchFormViewProps> = ({
                   </p>
                 )}
               </div>
+              {gateConfirmed && (
+                <button
+                  type="button"
+                  onClick={resetGate}
+                  className="flex items-center gap-1 rounded-xl border border-slate-300 bg-slate-50 px-3 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  <span>ተረካቢ አይነት ቀይር</span>
+                </button>
+              )}
             </div>
 
             {formBanner && (
               <div
-                className={`mb-4 flex items-start gap-2.5 rounded-xl border p-3.5 text-xs font-bold ${
+                className={`flex items-start gap-2.5 rounded-xl border p-3.5 text-xs font-bold ${
                   formBanner.type === 'success'
                     ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
                     : 'border-rose-200 bg-rose-50 text-rose-900'
@@ -420,255 +595,585 @@ export const DispatchFormView: React.FC<DispatchFormViewProps> = ({
               </div>
             )}
 
-            <form onSubmit={handleSubmit} className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div className="sm:col-span-2">
-                  <label className={labelCls}>የተረካቢው ሙሉ ስም (መሳሪያው የሚወጣለት ሰው) *</label>
-                  <input
-                    type="text"
-                    required
-                    value={issuedToName}
-                    onChange={(e) => setIssuedToName(e.target.value)}
-                    placeholder="ለምሳሌ፡ ዋና ሳጅን አበበ ተስፋዬ..."
-                    className={inputCls}
-                  />
-                </div>
-
+            {/* =============================================================== */}
+            {/* STEP 2A: RECIPIENT CATEGORY SELECTOR & ID VERIFICATION GATE     */}
+            {/* =============================================================== */}
+            {!gateConfirmed ? (
+              <div className="space-y-5">
                 <div>
-                  <label className={labelCls}>ስልክ ቁጥር</label>
-                  <input
-                    type="tel"
-                    value={issuedToPhone}
-                    onChange={(e) => setIssuedToPhone(e.target.value)}
-                    placeholder="09..."
-                    className={inputCls}
-                  />
-                </div>
+                  <label className="block text-xs font-black text-[#0B2240] mb-2">
+                    መሳሪያው ወጪ የሚደረግለት አካል ምድብ ይምረጡ (Recipient Category) *
+                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectCategory('POLICE_MEMBER')}
+                      className={`text-left rounded-2xl border-2 p-4 transition cursor-pointer ${
+                        recipientCategory === 'POLICE_MEMBER'
+                          ? 'border-[#0B2240] bg-blue-50/70 shadow-xs'
+                          : 'border-slate-200 bg-slate-50/50 hover:border-slate-300 hover:bg-white'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#0B2240] text-amber-300 shrink-0">
+                          <BadgeCheck className="h-5 w-5" />
+                        </div>
+                        <div>
+                          <div className="text-xs font-black text-[#0B2240]">የፖሊስ አባል (Police Member)</div>
+                          <div className="text-[10.5px] text-slate-600">
+                            በፖሊስ ዲጂታል መታወቂያ ቁጥር ማረጋገጥ — ፊትና ኋላ ያሳያል
+                          </div>
+                        </div>
+                      </div>
+                    </button>
 
-                <div>
-                  <label className={labelCls}>ማዕረግ / የስራ ድርሻ</label>
-                  <input
-                    type="text"
-                    value={issuedToRank}
-                    onChange={(e) => setIssuedToRank(e.target.value)}
-                    placeholder="ለምሳሌ፡ ኢንስፔክተር / የጥበቃ ባለሙያ"
-                    className={inputCls}
-                  />
-                </div>
-
-                <div>
-                  <label className={labelCls}>ዞን / ክፍል</label>
-                  <select
-                    value={issuedToZoneSelect}
-                    onChange={(e) => setIssuedToZoneSelect(e.target.value)}
-                    className={inputCls}
-                  >
-                    {ZONE_OPTIONS.map((z) => (
-                      <option key={z} value={z}>
-                        {z}
-                      </option>
-                    ))}
-                    <option value={CUSTOM_OPTION}>ሌላ / በራስዎ ይጻፉ...</option>
-                  </select>
-                  {issuedToZoneSelect === CUSTOM_OPTION && (
-                    <input
-                      type="text"
-                      required
-                      value={issuedToZoneCustom}
-                      onChange={(e) => setIssuedToZoneCustom(e.target.value)}
-                      placeholder="ዞን / ክፍሉን በራስዎ ይጻፉ..."
-                      className={`${inputCls} mt-1.5`}
-                    />
-                  )}
-                </div>
-
-                <div>
-                  <label className={labelCls}>ወረዳ / ምድብ</label>
-                  <input
-                    type="text"
-                    value={issuedToWoreda}
-                    onChange={(e) => setIssuedToWoreda(e.target.value)}
-                    placeholder="ወረዳ ወይም መምሪያ..."
-                    className={inputCls}
-                  />
-                </div>
-
-                <div>
-                  <label className={labelCls}>የተረካቢው መታወቂያ ቁጥር</label>
-                  <input
-                    type="text"
-                    value={issuedToIdNumber}
-                    onChange={(e) => setIssuedToIdNumber(e.target.value)}
-                    placeholder="የመንግስት/ፖሊስ መታወቂያ ቁጥር"
-                    className={inputCls}
-                  />
-                </div>
-
-                <div>
-                  <label className={labelCls}>የወጪ ደብዳቤ / ማዘዣ ቁጥር</label>
-                  <input
-                    type="text"
-                    value={issueRefLetter}
-                    onChange={(e) => setIssueRefLetter(e.target.value)}
-                    placeholder="ለምሳሌ፡ ቤጉ/ግን/045/2026"
-                    className={inputCls}
-                  />
-                </div>
-
-                <div>
-                  <label className={labelCls}>የጥይት አይነት</label>
-                  <select
-                    value={issuedAmmoTypeSelect}
-                    onChange={(e) => setIssuedAmmoTypeSelect(e.target.value)}
-                    className={inputCls}
-                  >
-                    {AMMO_TYPE_OPTIONS.map((a) => (
-                      <option key={a} value={a}>
-                        {a}
-                      </option>
-                    ))}
-                    <option value={CUSTOM_OPTION}>ሌላ / በራስዎ ይጻፉ...</option>
-                  </select>
-                  {issuedAmmoTypeSelect === CUSTOM_OPTION && (
-                    <input
-                      type="text"
-                      required
-                      value={issuedAmmoTypeCustom}
-                      onChange={(e) => setIssuedAmmoTypeCustom(e.target.value)}
-                      placeholder="የጥይቱን አይነት በራስዎ ይጻፉ..."
-                      className={`${inputCls} mt-1.5`}
-                    />
-                  )}
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className={labelCls}>የጥይት ብዛት</label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={issuedBullets}
-                      onChange={(e) => setIssuedBullets(Number(e.target.value) || 0)}
-                      className={inputCls}
-                    />
-                  </div>
-                  <div>
-                    <label className={labelCls}>የካርታ ብዛት</label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={issuedMagazines}
-                      onChange={(e) => setIssuedMagazines(Number(e.target.value) || 0)}
-                      className={inputCls}
-                    />
+                    <button
+                      type="button"
+                      onClick={() => handleSelectCategory('NON_POLICE')}
+                      className={`text-left rounded-2xl border-2 p-4 transition cursor-pointer ${
+                        recipientCategory === 'NON_POLICE'
+                          ? 'border-[#B45309] bg-amber-50/70 shadow-xs'
+                          : 'border-slate-200 bg-slate-50/50 hover:border-slate-300 hover:bg-white'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#B45309] text-white shrink-0">
+                          <Users className="h-5 w-5" />
+                        </div>
+                        <div>
+                          <div className="text-xs font-black text-slate-900">ከፖሊስ ውጪ / ሌሎች (Non-Police)</div>
+                          <div className="text-[10.5px] text-slate-600">
+                            ፋይዳ ዲጂታል መታወቂያ ቁጥር + የፊትና የኋላ ፎቶ ከጋለሪ መጫን
+                          </div>
+                        </div>
+                      </div>
+                    </button>
                   </div>
                 </div>
 
-                <div className="sm:col-span-2">
-                  <label className={labelCls}>የወጪ ምክንያት</label>
-                  <select
-                    value={issueReasonSelect}
-                    onChange={(e) => setIssueReasonSelect(e.target.value)}
-                    className={inputCls}
-                  >
-                    {ISSUE_REASON_OPTIONS.map((r) => (
-                      <option key={r} value={r}>
-                        {r}
-                      </option>
-                    ))}
-                    <option value={CUSTOM_OPTION}>ሌላ / በራስዎ ይጻፉ...</option>
-                  </select>
-                  {issueReasonSelect === CUSTOM_OPTION && (
-                    <input
-                      type="text"
-                      required
-                      value={issueReasonCustom}
-                      onChange={(e) => setIssueReasonCustom(e.target.value)}
-                      placeholder="የወጪ ምክንያቱን በራስዎ ይጻፉ..."
-                      className={`${inputCls} mt-1.5`}
-                    />
-                  )}
-                </div>
-              </div>
+                {/* BRANCH 1: POLICE MEMBER LOOKUP & FRONT/BACK DIGITAL ID PREVIEW */}
+                {recipientCategory === 'POLICE_MEMBER' && (
+                  <div className="rounded-2xl border border-blue-200 bg-blue-50/30 p-5 space-y-4">
+                    <div className="flex items-start justify-between gap-3 flex-wrap">
+                      <div>
+                        <h3 className="text-xs font-black text-[#0B2240]">
+                          የፖሊስ ዲጂታል መታወቂያ ማረጋገጫ (Police Digital ID Verification)
+                        </h3>
+                        <p className="text-[11px] text-slate-600 mt-0.5">
+                          የፖሊስ ዲጂታል መታወቂያ ቁጥሩን አስገብተው <b>&ldquo;ቀጥል&rdquo;</b> ሲሉ የአባሉን መታወቂያ ፊትና ኋላ ገጽ ያሳያል
+                        </p>
+                      </div>
+                      <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-100 border border-emerald-200 px-2.5 py-1 text-[10px] font-bold text-emerald-900">
+                        <Sparkles className="h-3 w-3" />
+                        ፈቃዱ ከፖሊስ ዲጂታል መታወቂያ ጋር የተያያዘ ነው
+                      </span>
+                    </div>
 
-              {/* Cross-system auto push checkbox */}
-              <label className="flex items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 cursor-pointer text-xs">
-                <input
-                  type="checkbox"
-                  checked={grantLicensePermit}
-                  onChange={(e) => setGrantLicensePermit(e.target.checked)}
-                  className="mt-0.5 h-4 w-4 accent-emerald-600"
-                />
-                <div>
-                  <span className="font-bold text-emerald-900 block">
-                    የግዥ እና ንብረት ሃላፊው ሲያጸድቁ ቀጥታ ወደ ወንጀል መከላከል የፈቃድ ሲስተም ተልኮ መታወቂያ እንዲሰጠው
-                  </span>
-                  <span className="text-[10px] text-emerald-800/80">
-                    በግዥ እና ንብረት አስተዳደር ሃላፊ ከጸደቀ በኋላ የወንጀል መከላከል ክፍል ድጋሚ ማጽደቅ ሳይጠበቅበት ፎቶና ቅጽ ሞልቶ መታወቂያ እና ሰርቲፊኬት ያትማል
-                  </span>
-                </div>
-              </label>
-
-              {/* REQUIRED: Armory Admin Name & Digital Signature */}
-              <div className="rounded-xl border-2 border-[#0B2240]/20 bg-slate-50 p-4 space-y-3">
-                <div className="flex items-center gap-2 text-xs font-black text-[#0B2240]">
-                  <UserCheck className="h-4 w-4 text-[#B45309]" />
-                  <span>ወጪውን ያዘጋጀው የግምጃ ቤት አድሚን ስም እና ዲጂታል ፊርማ (ለሃላፊ ማረጋገጫ ግዴታ)</span>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
-                  <div>
-                    <label className={labelCls}>የግምጃ ቤት አድሚን ሙሉ ስም *</label>
-                    <input
-                      type="text"
-                      required
-                      value={requestedBy}
-                      onChange={(e) => setRequestedBy(e.target.value)}
-                      placeholder="ስምዎን ያስገቡ"
-                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-[#0B2240] focus:outline-none"
-                    />
-                  </div>
-
-                  <div>
-                    <label className={labelCls}>የግምጃ ቤት አድሚን ዲጂታል ፊርማ *</label>
-                    <div className="flex items-center gap-2">
-                      <div className="h-10 flex-1 rounded-xl border border-slate-300 bg-white px-2 flex items-center justify-center">
-                        {requesterSignature ? (
-                          <img
-                            src={requesterSignature}
-                            alt="Admin Signature"
-                            className="max-h-8 object-contain"
-                          />
-                        ) : (
-                          <span className="text-[11px] text-rose-600 font-bold">
-                            ገና አልተፈረመም
-                          </span>
-                        )}
+                    <form onSubmit={handleLookupPoliceId} className="flex flex-col sm:flex-row gap-2">
+                      <div className="relative flex-1">
+                        <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                        <input
+                          type="text"
+                          value={policeIdQuery}
+                          onChange={(e) => setPoliceIdQuery(e.target.value)}
+                          placeholder="የፖሊስ ዲጂታል መታወቂያ ቁጥር ያስገቡ (ለምሳሌ BGRS-POL-0001)..."
+                          className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-9 pr-3 text-xs font-mono text-slate-900 focus:border-[#0B2240] focus:outline-none"
+                        />
                       </div>
                       <button
-                        type="button"
-                        onClick={() => setIsSigModalOpen(true)}
-                        className="flex items-center gap-1.5 rounded-xl bg-[#B45309] px-3.5 py-2.5 text-xs font-bold text-white hover:bg-[#92400E] cursor-pointer shrink-0"
+                        type="submit"
+                        disabled={isLookingUpPoliceId}
+                        className="flex items-center justify-center gap-1.5 rounded-xl bg-[#0B2240] px-5 py-2.5 text-xs font-black text-white hover:bg-[#13345E] cursor-pointer disabled:opacity-60 shrink-0"
                       >
-                        <PenTool className="h-3.5 w-3.5" />
-                        <span>{requesterSignature ? 'ፊርማ ቀይር' : 'አሁን ፈርም'}</span>
+                        <span>{isLookingUpPoliceId ? 'በመፈለግ ላይ...' : 'ቀጥል (Next)'}</span>
+                        <ArrowRight className="h-4 w-4" />
+                      </button>
+                    </form>
+
+                    {/* Quick select pills from registered Police IDs */}
+                    {policeDigitalIds.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
+                        <span className="font-bold text-slate-500">የተመዘገቡ ናሙና መታወቂያዎች፡</span>
+                        {policeDigitalIds.slice(0, 6).map((pid) => (
+                          <button
+                            key={pid.id}
+                            type="button"
+                            onClick={async () => {
+                              setPoliceIdQuery(pid.digitalIdNumber);
+                              setPoliceLookupError(null);
+                              const found = await lookupPoliceDigitalId(pid.digitalIdNumber);
+                              setVerifiedPoliceId(found);
+                            }}
+                            className={`rounded-lg border px-2 py-1 font-mono font-bold cursor-pointer transition ${
+                              verifiedPoliceId?.digitalIdNumber === pid.digitalIdNumber
+                                ? 'border-[#0B2240] bg-[#0B2240] text-white'
+                                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                            }`}
+                          >
+                            {pid.digitalIdNumber} ({pid.fullName.split(' ')[0]})
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {policeLookupError && (
+                      <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-bold text-rose-800">
+                        <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                        <span>{policeLookupError}</span>
+                      </div>
+                    )}
+
+                    {verifiedPoliceId && (
+                      <div className="space-y-4 pt-2 border-t border-blue-200">
+                        <PoliceDigitalIdPreview record={verifiedPoliceId} branding={branding} />
+
+                        <div className="rounded-xl border border-sky-200 bg-sky-50 p-3 text-[11px] text-sky-950">
+                          <b>የፈቃድ እድሳት ማስታወሻ፡</b> ለዚህ የፖሊስ አባል የሚወጣ ሽጉጥ/መሳሪያ መታወቂያ በራሱ 1 ዓመት ኤክስፓየር አያደርግም፤ ከፖሊስ ዲጂታል መታወቂያው ({verifiedPoliceId.expiryDate}) ጋር ተሳስሮ አባሉ መታወቂያውን ሲያሳድስ አብሮ ይታደሳል፣ ሳያሳድስ ካለፈ ግን በራስ-ሰር ያበቃል፡፡
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-end gap-2">
+                          {!isVerifiedPoliceValid && (
+                            <span className="text-[11px] font-bold text-rose-700 mr-auto">
+                              ⚠️ መታወቂያው የታደሰ አይደለም (Expired/Suspended) — በቅንብሮች ካላደሱት በቀር ፈቃዱ እንደተቋረጠ ይቆጠራል።
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={handleProceedWithPoliceId}
+                            className="flex items-center gap-2 rounded-xl bg-emerald-700 px-5 py-2.5 text-xs font-black text-white hover:bg-emerald-800 cursor-pointer shadow-xs"
+                          >
+                            <CheckCircle2 className="h-4 w-4" />
+                            <span>መታወቂያውን አረጋግጬ ወደ ወጪ ፎርም ግባ</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* BRANCH 2: NON-POLICE FAYDA DIGITAL ID + FRONT/BACK PHOTOS */}
+                {recipientCategory === 'NON_POLICE' && (
+                  <div className="rounded-2xl border border-amber-200 bg-amber-50/40 p-5 space-y-4">
+                    <div>
+                      <h3 className="text-xs font-black text-slate-900">
+                        ከፖሊስ ውጪ / ሌሎች — የፋይዳ (Fayda) መታወቂያ ማረጋገጫ
+                      </h3>
+                      <p className="text-[11px] text-slate-600 mt-0.5">
+                        የተረካቢውን ድርሻ በራስዎ መጻፍ ይችላሉ፤ ከዛም የፋይዳ ዲጂታል መታወቂያ ቁጥር እና የፊት/የኋላ ፎቶ ከጋለሪ አስገብተው <b>&ldquo;ቀጥል&rdquo;</b> ይበሉ
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                      <div>
+                        <label className={labelCls}>የተረካቢው ድርሻ / ምድብ (በራስዎ ይጻፉ)</label>
+                        <input
+                          type="text"
+                          value={recipientCustomRole}
+                          onChange={(e) => setRecipientCustomRole(e.target.value)}
+                          placeholder="ለምሳሌ፡ የባንክ ጥበቃ፣ የመንግስት አመራር፣ ሌላ..."
+                          className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-[#0B2240] focus:outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label className={labelCls}>የፋይዳ / ብሄራዊ ዲጂታል መታወቂያ ቁጥር *</label>
+                        <input
+                          type="text"
+                          value={faydaIdNumber}
+                          onChange={(e) => setFaydaIdNumber(e.target.value)}
+                          placeholder="ለምሳሌ፡ FIN-8834-2190-1120"
+                          className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-900 focus:border-[#0B2240] focus:outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      {/* Fayda Front */}
+                      <div className="rounded-xl border border-slate-300 bg-white p-3 space-y-2">
+                        <div className="flex items-center justify-between text-[11px] font-bold text-slate-700">
+                          <span>የፋይዳ መታወቂያ — የፊት ገጽ ፎቶ *</span>
+                          {faydaFrontPhotoUrl && (
+                            <button
+                              type="button"
+                              onClick={() => setFaydaFrontPhotoUrl('')}
+                              className="text-rose-600 hover:text-rose-800 cursor-pointer"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                        {faydaFrontPhotoUrl ? (
+                          <img
+                            src={faydaFrontPhotoUrl}
+                            alt="Fayda Front"
+                            className="h-36 w-full rounded-lg object-cover border border-slate-200"
+                          />
+                        ) : (
+                          <label className="flex h-36 cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-500 transition">
+                            <ImageIcon className="h-6 w-6 mb-1 text-slate-400" />
+                            <span className="text-[11px] font-bold">ከጋለሪ የፊት ፎቶ ይምረጡ</span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              onChange={(e) => handleFaydaPhotoUpload(e, 'front')}
+                            />
+                          </label>
+                        )}
+                      </div>
+
+                      {/* Fayda Back */}
+                      <div className="rounded-xl border border-slate-300 bg-white p-3 space-y-2">
+                        <div className="flex items-center justify-between text-[11px] font-bold text-slate-700">
+                          <span>የፋይዳ መታወቂያ — የኋላ ገጽ ፎቶ *</span>
+                          {faydaBackPhotoUrl && (
+                            <button
+                              type="button"
+                              onClick={() => setFaydaBackPhotoUrl('')}
+                              className="text-rose-600 hover:text-rose-800 cursor-pointer"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                        {faydaBackPhotoUrl ? (
+                          <img
+                            src={faydaBackPhotoUrl}
+                            alt="Fayda Back"
+                            className="h-36 w-full rounded-lg object-cover border border-slate-200"
+                          />
+                        ) : (
+                          <label className="flex h-36 cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-500 transition">
+                            <Upload className="h-6 w-6 mb-1 text-slate-400" />
+                            <span className="text-[11px] font-bold">ከጋለሪ የኋላ ፎቶ ይምረጡ</span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              onChange={(e) => handleFaydaPhotoUpload(e, 'back')}
+                            />
+                          </label>
+                        )}
+                      </div>
+                    </div>
+
+                    {nonPoliceGateError && (
+                      <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-bold text-rose-800">
+                        <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                        <span>{nonPoliceGateError}</span>
+                      </div>
+                    )}
+
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={handleProceedNonPolice}
+                        className="flex items-center gap-2 rounded-xl bg-[#0B2240] px-5 py-2.5 text-xs font-black text-white hover:bg-[#13345E] cursor-pointer shadow-xs"
+                      >
+                        <span>ቀጥል — ወደ ወጪ ፎርም ግባ</span>
+                        <ArrowRight className="h-4 w-4" />
                       </button>
                     </div>
                   </div>
-                </div>
+                )}
               </div>
+            ) : (
+              /* ============================================================= */
+              /* STEP 2B: VERIFIED SUMMARY BANNER + DISPATCH FORM              */
+              /* ============================================================= */
+              <form onSubmit={handleSubmit} className="space-y-4">
+                {recipientCategory === 'POLICE_MEMBER' && verifiedPoliceId ? (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <div className="flex items-center gap-3">
+                      <BadgeCheck className="h-6 w-6 text-emerald-700 shrink-0" />
+                      <div>
+                        <div className="font-black text-emerald-950">
+                          የተረጋገጠ የፖሊስ አባል • {verifiedPoliceId.digitalIdNumber}
+                        </div>
+                        <div className="text-[11px] text-emerald-800">
+                          {verifiedPoliceId.rank} {verifiedPoliceId.fullName} — ፈቃዱ ከፖሊስ ዲጂታል መታወቂያው ({verifiedPoliceId.expiryDate}) ጋር ይታደሳል
+                        </div>
+                      </div>
+                    </div>
+                    <span className="rounded-lg bg-white border border-emerald-300 px-2.5 py-1 font-mono text-[10.5px] font-bold text-emerald-900">
+                      AUTO-SYNC EXPIRY
+                    </span>
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <div className="flex items-center gap-3">
+                      <Users className="h-6 w-6 text-amber-800 shrink-0" />
+                      <div>
+                        <div className="font-black text-slate-900">
+                          ከፖሊስ ውጪ ({recipientCustomRole || 'ሌላ'}) • ፋይዳ ID: <span className="font-mono">{faydaIdNumber}</span>
+                        </div>
+                        <div className="text-[11px] text-slate-600">
+                          የፋይዳ መታወቂያ የፊትና የኋላ ፎቶ ተያይዟል — በወንጀል መከላከል መደበኛ የ1 ዓመት ፈቃድ ይሰጠዋል
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {faydaFrontPhotoUrl && (
+                        <img src={faydaFrontPhotoUrl} alt="Front" className="h-8 w-12 rounded border border-slate-300 object-cover" />
+                      )}
+                      {faydaBackPhotoUrl && (
+                        <img src={faydaBackPhotoUrl} alt="Back" className="h-8 w-12 rounded border border-slate-300 object-cover" />
+                      )}
+                    </div>
+                  </div>
+                )}
 
-              <div className="flex justify-end pt-2">
-                <button
-                  type="submit"
-                  disabled={!selectedWeapon}
-                  className="flex items-center gap-2 rounded-xl bg-[#0B2240] px-6 py-3 text-xs font-black text-white hover:bg-[#13345E] transition disabled:opacity-50 cursor-pointer shadow-xs"
-                >
-                  <Send className="h-4 w-4 text-amber-300" />
-                  <span>ለግዥ እና ንብረት አስተዳደር ሃላፊ ማጽደቂያ ላክ</span>
-                </button>
-              </div>
-            </form>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div className="sm:col-span-2">
+                    <label className={labelCls}>የተረካቢው ሙሉ ስም (መሳሪያው የሚወጣለት ሰው) *</label>
+                    <input
+                      type="text"
+                      required
+                      value={issuedToName}
+                      onChange={(e) => setIssuedToName(e.target.value)}
+                      placeholder="ለምሳሌ፡ ዋና ሳጅን አበበ ተስፋዬ..."
+                      className={inputCls}
+                    />
+                  </div>
+
+                  <div>
+                    <label className={labelCls}>ስልክ ቁጥር</label>
+                    <input
+                      type="tel"
+                      value={issuedToPhone}
+                      onChange={(e) => setIssuedToPhone(e.target.value)}
+                      placeholder="09..."
+                      className={inputCls}
+                    />
+                  </div>
+
+                  <div>
+                    <label className={labelCls}>ማዕረግ / የስራ ድርሻ</label>
+                    <input
+                      type="text"
+                      value={issuedToRank}
+                      onChange={(e) => setIssuedToRank(e.target.value)}
+                      placeholder="ለምሳሌ፡ ኢንስፔክተር / የጥበቃ ባለሙያ"
+                      className={inputCls}
+                    />
+                  </div>
+
+                  <div>
+                    <label className={labelCls}>ዞን / ክፍል</label>
+                    <select
+                      value={issuedToZoneSelect}
+                      onChange={(e) => setIssuedToZoneSelect(e.target.value)}
+                      className={inputCls}
+                    >
+                      {ZONE_OPTIONS.map((z) => (
+                        <option key={z} value={z}>
+                          {z}
+                        </option>
+                      ))}
+                      <option value={CUSTOM_OPTION}>ሌላ / በራስዎ ይጻፉ...</option>
+                    </select>
+                    {issuedToZoneSelect === CUSTOM_OPTION && (
+                      <input
+                        type="text"
+                        required
+                        value={issuedToZoneCustom}
+                        onChange={(e) => setIssuedToZoneCustom(e.target.value)}
+                        placeholder="ዞን / ክፍሉን በራስዎ ይጻፉ..."
+                        className={`${inputCls} mt-1.5`}
+                      />
+                    )}
+                  </div>
+
+                  <div>
+                    <label className={labelCls}>ወረዳ / ምድብ</label>
+                    <input
+                      type="text"
+                      value={issuedToWoreda}
+                      onChange={(e) => setIssuedToWoreda(e.target.value)}
+                      placeholder="ወረዳ ወይም መምሪያ..."
+                      className={inputCls}
+                    />
+                  </div>
+
+                  <div>
+                    <label className={labelCls}>የተረካቢው መታወቂያ ቁጥር</label>
+                    <input
+                      type="text"
+                      value={issuedToIdNumber}
+                      onChange={(e) => setIssuedToIdNumber(e.target.value)}
+                      placeholder="የፖሊስ / ፋይዳ መታወቂያ ቁጥር"
+                      className={inputCls}
+                    />
+                  </div>
+
+                  <div>
+                    <label className={labelCls}>የወጪ ደብዳቤ / ማዘዣ ቁጥር</label>
+                    <input
+                      type="text"
+                      value={issueRefLetter}
+                      onChange={(e) => setIssueRefLetter(e.target.value)}
+                      placeholder="ለምሳሌ፡ ቤጉ/ግን/045/2026"
+                      className={inputCls}
+                    />
+                  </div>
+
+                  <div>
+                    <label className={labelCls}>የጥይት አይነት</label>
+                    <select
+                      value={issuedAmmoTypeSelect}
+                      onChange={(e) => setIssuedAmmoTypeSelect(e.target.value)}
+                      className={inputCls}
+                    >
+                      {AMMO_TYPE_OPTIONS.map((a) => (
+                        <option key={a} value={a}>
+                          {a}
+                        </option>
+                      ))}
+                      <option value={CUSTOM_OPTION}>ሌላ / በራስዎ ይጻፉ...</option>
+                    </select>
+                    {issuedAmmoTypeSelect === CUSTOM_OPTION && (
+                      <input
+                        type="text"
+                        required
+                        value={issuedAmmoTypeCustom}
+                        onChange={(e) => setIssuedAmmoTypeCustom(e.target.value)}
+                        placeholder="የጥይቱን አይነት በራስዎ ይጻፉ..."
+                        className={`${inputCls} mt-1.5`}
+                      />
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className={labelCls}>የጥይት ብዛት</label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={issuedBullets}
+                        onChange={(e) => setIssuedBullets(Number(e.target.value) || 0)}
+                        className={inputCls}
+                      />
+                    </div>
+                    <div>
+                      <label className={labelCls}>የካርታ ብዛት</label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={issuedMagazines}
+                        onChange={(e) => setIssuedMagazines(Number(e.target.value) || 0)}
+                        className={inputCls}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className={labelCls}>የወጪ ምክንያት</label>
+                    <select
+                      value={issueReasonSelect}
+                      onChange={(e) => setIssueReasonSelect(e.target.value)}
+                      className={inputCls}
+                    >
+                      {ISSUE_REASON_OPTIONS.map((r) => (
+                        <option key={r} value={r}>
+                          {r}
+                        </option>
+                      ))}
+                      <option value={CUSTOM_OPTION}>ሌላ / በራስዎ ይጻፉ...</option>
+                    </select>
+                    {issueReasonSelect === CUSTOM_OPTION && (
+                      <input
+                        type="text"
+                        required
+                        value={issueReasonCustom}
+                        onChange={(e) => setIssueReasonCustom(e.target.value)}
+                        placeholder="የወጪ ምክንያቱን በራስዎ ይጻፉ..."
+                        className={`${inputCls} mt-1.5`}
+                      />
+                    )}
+                  </div>
+                </div>
+
+                {/* Cross-system auto push checkbox */}
+                <label className="flex items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 cursor-pointer text-xs">
+                  <input
+                    type="checkbox"
+                    checked={grantLicensePermit}
+                    onChange={(e) => setGrantLicensePermit(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 accent-emerald-600"
+                  />
+                  <div>
+                    <span className="font-bold text-emerald-900 block">
+                      የግዥ እና ንብረት ሃላፊው ሲያጸድቁ ቀጥታ ወደ ወንጀል መከላከል የፈቃድ ሲስተም ተልኮ መታወቂያ እንዲሰጠው
+                    </span>
+                    <span className="text-[10px] text-emerald-800/80">
+                      {recipientCategory === 'POLICE_MEMBER'
+                        ? 'የፖሊስ አባል ስለሆነ መታወቂያው በራሱ ጊዜ አያልፍም — ከፖሊስ ዲጂታል መታወቂያ እድሳት ጋር ይያያዛል'
+                        : 'በግዥ እና ንብረት አስተዳደር ሃላፊ ከጸደቀ በኋላ የወንጀል መከላከል ክፍል ድጋሚ ማጽደቅ ሳይጠበቅበት መታወቂያ እና ሰርቲፊኬት ያትማል'}
+                    </span>
+                  </div>
+                </label>
+
+                {/* REQUIRED: Armory Admin Name & Digital Signature */}
+                <div className="rounded-xl border-2 border-[#0B2240]/20 bg-slate-50 p-4 space-y-3">
+                  <div className="flex items-center gap-2 text-xs font-black text-[#0B2240]">
+                    <UserCheck className="h-4 w-4 text-[#B45309]" />
+                    <span>ወጪውን ያዘጋጀው የግምጃ ቤት አድሚን ስም እና ዲጂታል ፊርማ (ለሃላፊ ማረጋገጫ ግዴታ)</span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                    <div>
+                      <label className={labelCls}>የግምጃ ቤት አድሚን ሙሉ ስም *</label>
+                      <input
+                        type="text"
+                        required
+                        value={requestedBy}
+                        onChange={(e) => setRequestedBy(e.target.value)}
+                        placeholder="ስምዎን ያስገቡ"
+                        className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-[#0B2240] focus:outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label className={labelCls}>የግምጃ ቤት አድሚን ዲጂታል ፊርማ *</label>
+                      <div className="flex items-center gap-2">
+                        <div className="h-10 flex-1 rounded-xl border border-slate-300 bg-white px-2 flex items-center justify-center">
+                          {requesterSignature ? (
+                            <img
+                              src={requesterSignature}
+                              alt="Admin Signature"
+                              className="max-h-8 object-contain"
+                            />
+                          ) : (
+                            <span className="text-[11px] text-rose-600 font-bold">
+                              ገና አልተፈረመም
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setIsSigModalOpen(true)}
+                          className="flex items-center gap-1.5 rounded-xl bg-[#B45309] px-3.5 py-2.5 text-xs font-bold text-white hover:bg-[#92400E] cursor-pointer shrink-0"
+                        >
+                          <PenTool className="h-3.5 w-3.5" />
+                          <span>{requesterSignature ? 'ፊርማ ቀይር' : 'አሁን ፈርም'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex justify-end pt-2">
+                  <button
+                    type="submit"
+                    disabled={!selectedWeapon}
+                    className="flex items-center gap-2 rounded-xl bg-[#0B2240] px-6 py-3 text-xs font-black text-white hover:bg-[#13345E] transition disabled:opacity-50 cursor-pointer shadow-xs"
+                  >
+                    <Send className="h-4 w-4 text-amber-300" />
+                    <span>ለግዥ እና ንብረት አስተዳደር ሃላፊ ማጽደቂያ ላክ</span>
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
         </div>
       )}
@@ -718,7 +1223,7 @@ export const DispatchFormView: React.FC<DispatchFormViewProps> = ({
               <tr>
                 <th className="px-4 py-3">የግምጃ ቤት መ/ቁ</th>
                 <th className="px-4 py-3">መሳሪያ እና ንምራ</th>
-                <th className="px-4 py-3">ተረካቢ እና ክፍል</th>
+                <th className="px-4 py-3">ተረካቢ እና ምድብ</th>
                 <th className="px-4 py-3">ወጪ ያዘጋጀ / ያጸደቀ</th>
                 <th className="px-4 py-3">የወንጀል መከላከል መታወቂያ ሁኔታ</th>
                 <th className="px-4 py-3 text-right">መታወቂያ እይታ</th>
@@ -754,6 +1259,17 @@ export const DispatchFormView: React.FC<DispatchFormViewProps> = ({
                         <div className="text-[11px] text-slate-500">
                           {w.issuedToRankOrRole || ''} {w.issuedToZone ? `• ${w.issuedToZone}` : ''}
                         </div>
+                        {w.recipientCategory === 'POLICE_MEMBER' && w.policeDigitalIdNumber && (
+                          <span className="mt-1 inline-flex items-center gap-1 rounded bg-blue-50 border border-blue-200 px-1.5 py-0.5 text-[10px] font-bold text-blue-900">
+                            <BadgeCheck className="h-3 w-3" />
+                            ፖሊስ ID: {w.policeDigitalIdNumber}
+                          </span>
+                        )}
+                        {w.recipientCategory === 'NON_POLICE' && (
+                          <span className="mt-1 inline-flex items-center gap-1 rounded bg-amber-50 border border-amber-200 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                            ከፖሊስ ውጪ • ፋይዳ: {w.faydaIdNumber || w.issuedToIdNumber || '-'}
+                          </span>
+                        )}
                       </td>
                       <td className="px-4 py-3">
                         <div className="text-[11px] text-slate-700">

@@ -7,7 +7,7 @@ service cloud.firestore {
     }
 
     function isValidArmoryStatus(status) {
-      return status in ['በስቶር', 'የወጪ ጥያቄ', 'በሰው እጅ', 'የጠፋ', 'የተበላሸ'];
+      return status in ['በስቶር', 'የወጪ ጥያቄ', 'በሰው እጅ', 'የጠፋ', 'የተበላሸ', 'ከሃይል የተቀነሰ'];
     }
 
     // Firearms Licensing & Permit Registry collection
@@ -33,12 +33,22 @@ service cloud.firestore {
       allow delete: if true;
     }
 
+    // Police Digital ID Registry & Sync Collection
+    match /police_digital_ids/{memberId} {
+      allow read: if true;
+      allow create, update: if request.resource.data.keys().hasAll(['id', 'digitalIdNumber', 'fullName']);
+      allow delete: if true;
+    }
+
     // System Branding & Config collection (Logos, Flags, Stamps, Auth Credentials)
     match /system_config/{configId} {
       allow read: if true;
       allow create, update: if configId in [
         'branding',
+        'armory_branding',
         'auth_credentials',
+        'armory_auth_credentials',
+        'police_id_connection',
         'asset_policeLogo',
         'asset_watermarkLogo',
         'asset_bgrsFlag',

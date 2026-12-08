@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useSystem } from '../context/SystemContext.tsx';
+import { PoliceDigitalIdRecord, PoliceIdFirebaseConfig } from '../types/index.ts';
 import {
   Upload,
   RotateCcw,
@@ -13,16 +14,66 @@ import {
   Wand2,
   KeyRound,
   Palette,
+  IdCard,
+  Database,
+  RefreshCw,
+  Plus,
+  Search,
+  Eye,
+  X,
+  AlertTriangle,
+  CheckCircle2,
 } from 'lucide-react';
 import { compressImage } from '../utils/imageCompressor.ts';
 import { SecuritySettings } from './SecuritySettings.tsx';
+import { PoliceDigitalIdPreview } from './PoliceDigitalIdPreview.tsx';
 
 export const SystemSettings: React.FC = () => {
-  const { branding, updateBranding, resetBrandingToDefaults } = useSystem();
-  const [activeTab, setActiveTab] = useState<'branding' | 'security'>('branding');
+  const {
+    branding,
+    updateBranding,
+    resetBrandingToDefaults,
+    policeDigitalIds,
+    policeIdConnection,
+    policeIdSyncStatus,
+    records,
+    addOrUpdatePoliceDigitalId,
+    renewPoliceDigitalId,
+    connectPoliceIdDatabase,
+  } = useSystem();
+  const [activeTab, setActiveTab] = useState<'branding' | 'security' | 'policeId'>('branding');
   const [phone, setPhone] = useState(branding.contactPhone);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
+
+  // Police Digital ID Tab state
+  const [connForm, setConnForm] = useState<PoliceIdFirebaseConfig>(policeIdConnection);
+  const [connSaving, setConnSaving] = useState(false);
+  const [connMsg, setConnMsg] = useState<string | null>(null);
+  const [policeSearch, setPoliceSearch] = useState('');
+  const [previewPoliceRecord, setPreviewPoliceRecord] = useState<PoliceDigitalIdRecord | null>(null);
+  const [showAddPoliceModal, setShowAddPoliceModal] = useState(false);
+  const [newPolForm, setNewPolForm] = useState({
+    digitalIdNumber: '',
+    fullName: '',
+    rank: 'ኮንስታብል',
+    department: 'የወንጀል መከላከል መምሪያ',
+    zone: 'አሶሳ ዞን',
+    woreda: 'አሶሳ ከተማ',
+    kebele: 'ቀበሌ 01',
+    phoneNumber: '',
+    bloodGroup: 'O+',
+    photoUrl: '',
+    frontCardImageUrl: '',
+    backCardImageUrl: '',
+    issueDate: new Date().toISOString().split('T')[0],
+    expiryDate: new Date(new Date().setFullYear(new Date().getFullYear() + 2)).toISOString().split('T')[0],
+    status: 'ACTIVE' as 'ACTIVE' | 'EXPIRED' | 'SUSPENDED',
+  });
+
+  useEffect(() => {
+    setConnForm(policeIdConnection);
+  }, [policeIdConnection]);
 
   const handleFileUpload = async (
     e: React.ChangeEvent<HTMLInputElement>,
@@ -85,39 +136,563 @@ export const SystemSettings: React.FC = () => {
     triggerSuccess();
   };
 
+  const handleSaveConnConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setConnSaving(true);
+    setConnMsg(null);
+    const ok = await connectPoliceIdDatabase(connForm);
+    setConnSaving(false);
+    setConnMsg(
+      ok
+        ? 'የፖሊስ ዲጂታል መታወቂያ ሲስተም ዳታቤዝ ግንኙነት በተሳካ ሁኔታ ተዘምኗል!'
+        : 'ማስተካከያው ተቀምጧል፤ ነገር ግን ከውጪው ዳታቤዝ ጋር መገናኘት አልተቻለም።'
+    );
+    setTimeout(() => setConnMsg(null), 5000);
+  };
+
+  const handlePoliceImageUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    field: 'photoUrl' | 'frontCardImageUrl' | 'backCardImageUrl'
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const dataUrl = await compressImage(file, 900, 900, 0.88);
+      setNewPolForm((prev) => ({ ...prev, [field]: dataUrl }));
+    } catch {
+      alert('ምስሉን ማዘጋጀት አልተቻለም።');
+    }
+  };
+
+  const handleAddPoliceMemberSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newPolForm.digitalIdNumber.trim() || !newPolForm.fullName.trim()) {
+      alert('እባክዎ የፖሊስ ዲጂታል መታወቂያ ቁጥር እና ሙሉ ስም ያስገቡ።');
+      return;
+    }
+    addOrUpdatePoliceDigitalId({
+      ...newPolForm,
+      digitalIdNumber: newPolForm.digitalIdNumber.trim(),
+      fullName: newPolForm.fullName.trim(),
+      photoUrl: newPolForm.photoUrl || branding.policeLogo,
+      lastRenewedAt: new Date().toISOString(),
+    });
+    setShowAddPoliceModal(false);
+    setNewPolForm({
+      digitalIdNumber: '',
+      fullName: '',
+      rank: 'ኮንስታብል',
+      department: 'የወንጀል መከላከል መምሪያ',
+      zone: 'አሶሳ ዞን',
+      woreda: 'አሶሳ ከተማ',
+      kebele: 'ቀበሌ 01',
+      phoneNumber: '',
+      bloodGroup: 'O+',
+      photoUrl: '',
+      frontCardImageUrl: '',
+      backCardImageUrl: '',
+      issueDate: new Date().toISOString().split('T')[0],
+      expiryDate: new Date(new Date().setFullYear(new Date().getFullYear() + 2)).toISOString().split('T')[0],
+      status: 'ACTIVE',
+    });
+    triggerSuccess();
+  };
+
+  const filteredPoliceIds = policeDigitalIds.filter((p) => {
+    const q = policeSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      p.digitalIdNumber.toLowerCase().includes(q) ||
+      p.fullName.toLowerCase().includes(q) ||
+      (p.rank || '').toLowerCase().includes(q) ||
+      (p.department || '').toLowerCase().includes(q)
+    );
+  });
+
   return (
-    <div className="mx-auto max-w-4xl space-y-6">
+    <div className="mx-auto max-w-5xl space-y-6">
       {/* Top Tab Switcher */}
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
         <button
           type="button"
           onClick={() => setActiveTab('branding')}
-          className={`flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs font-bold transition cursor-pointer ${
+          className={`flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold transition cursor-pointer ${
             activeTab === 'branding'
               ? 'bg-[#0B2240] text-white shadow-xs'
               : 'bg-white text-slate-700 hover:bg-slate-50 border border-slate-200'
           }`}
         >
           <Palette className="h-4 w-4" />
-          <span>የሲስተም አርማዎችና ሰንደቅ አላማዎች (Branding & Seals)</span>
+          <span>የሲስተም አርማዎችና ሰንደቅ አላማዎች (Branding)</span>
         </button>
 
         <button
           type="button"
           onClick={() => setActiveTab('security')}
-          className={`flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs font-bold transition cursor-pointer ${
+          className={`flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold transition cursor-pointer ${
             activeTab === 'security'
               ? 'bg-[#0B2240] text-white shadow-xs'
               : 'bg-white text-slate-700 hover:bg-slate-50 border border-slate-200'
           }`}
         >
           <KeyRound className="h-4 w-4 text-amber-500" />
-          <span>የደህንነት፣ የተጠቃሚዎች እና የይለፍ ቃል ማስተዳደሪያ (Security & Credentials)</span>
+          <span>የደህንነትና የይለፍ ቃል (Security)</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('policeId')}
+          className={`flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold transition cursor-pointer ${
+            activeTab === 'policeId'
+              ? 'bg-[#0B2240] text-white shadow-xs'
+              : 'bg-white text-slate-700 hover:bg-slate-50 border border-slate-200'
+          }`}
+        >
+          <IdCard className="h-4 w-4 text-emerald-500" />
+          <span>የፖሊስ ዲጂታል መታወቂያ ማገናኛ ({policeDigitalIds.length})</span>
         </button>
       </div>
 
       {activeTab === 'security' ? (
         <SecuritySettings />
+      ) : activeTab === 'policeId' ? (
+        <div className="space-y-6">
+          {/* Header & External DB Status */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs space-y-4">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-200 pb-4">
+              <div>
+                <h2 className="text-lg font-black text-[#0B2240] flex items-center gap-2">
+                  <Database className="h-5 w-5 text-emerald-700" />
+                  የፖሊስ ዲጂታል መታወቂያ ሲስተም ግንኙነት ({connForm.projectId || 'bg-police-id-system'})
+                </h2>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  ለፖሊስ አባላት የሚሰጥ መሳሪያ (ሽጉጥ/ሌላ) ከፖሊስ ዲጂታል መታወቂያ ጋር ስለሚተሳሰር የዲጂታል መታወቂያው ሲታደስ ወይም ሲያበቃ የመሳሪያ ፈቃዱም አብሮ በቀጥታ ይታደሳል ወይም ይታገዳል።
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <span
+                  className={`rounded-lg px-3 py-1.5 text-xs font-bold border ${
+                    policeIdSyncStatus === 'synced'
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      : policeIdSyncStatus === 'syncing'
+                      ? 'bg-amber-50 text-amber-800 border-amber-200'
+                      : 'bg-slate-100 text-slate-700 border-slate-200'
+                  }`}
+                >
+                  {policeIdSyncStatus === 'synced'
+                    ? 'ከውጪው ሲስተም ጋር ተገናኝቷል'
+                    : policeIdSyncStatus === 'syncing'
+                    ? 'በመገናኘት ላይ...'
+                    : 'የውስጥ / ከመስመር ውጭ'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowAddPoliceModal(true)}
+                  className="flex items-center gap-1.5 rounded-xl bg-[#0B2240] px-4 py-2 text-xs font-bold text-white hover:bg-[#13345E] transition cursor-pointer"
+                >
+                  <Plus className="h-4 w-4 text-amber-400" />
+                  አዲስ ዲጂታል መታወቂያ መዝግብ
+                </button>
+              </div>
+            </div>
+
+            {connMsg && (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs font-bold text-emerald-900">
+                {connMsg}
+              </div>
+            )}
+
+            <form onSubmit={handleSaveConnConfig} className="space-y-3">
+              <div className="flex items-center justify-between">
+                <label className="flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={connForm.enabled}
+                    onChange={(e) => setConnForm({ ...connForm, enabled: e.target.checked })}
+                    className="rounded border-slate-300 text-[#0B2240]"
+                  />
+                  ከውጪው የፖሊስ ዲጂታል መታወቂያ ፋየርቤዝ ሲስተም ጋር በቀጥታ ይገናኝ (Enable External Firebase Sync)
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 text-xs">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">Project ID</label>
+                  <input
+                    type="text"
+                    value={connForm.projectId}
+                    onChange={(e) => setConnForm({ ...connForm, projectId: e.target.value })}
+                    className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">Auth Domain</label>
+                  <input
+                    type="text"
+                    value={connForm.authDomain}
+                    onChange={(e) => setConnForm({ ...connForm, authDomain: e.target.value })}
+                    className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">Collection Name</label>
+                  <input
+                    type="text"
+                    value={connForm.collectionName || 'police_digital_ids'}
+                    onChange={(e) => setConnForm({ ...connForm, collectionName: e.target.value })}
+                    className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">API Key</label>
+                  <input
+                    type="text"
+                    value={connForm.apiKey}
+                    onChange={(e) => setConnForm({ ...connForm, apiKey: e.target.value })}
+                    className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">App ID</label>
+                  <input
+                    type="text"
+                    value={connForm.appId}
+                    onChange={(e) => setConnForm({ ...connForm, appId: e.target.value })}
+                    className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 font-mono text-xs"
+                  />
+                </div>
+                <div className="flex items-end">
+                  <button
+                    type="submit"
+                    disabled={connSaving}
+                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#0B2240] py-2 text-xs font-bold text-white hover:bg-[#13345E] transition cursor-pointer disabled:opacity-50"
+                  >
+                    {connSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4 text-amber-400" />}
+                    ግንኙነቱን አስቀምጥና አገናኝ
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+
+          {/* Searchable Police Digital ID Records & Auto-Sync Control */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-black text-[#0B2240]">
+                  የተመዘገቡ የፖሊስ ዲጂታል መታወቂያዎች ({filteredPoliceIds.length})
+                </h3>
+                <p className="text-xs text-slate-500">
+                  የፖሊስ መታወቂያውን ሲያድሱ ወይም ሲያግዱ የተገናኙ የመሳሪያ ፈቃዶች በራስ-ሰር ይዘምናሉ
+                </p>
+              </div>
+              <div className="relative w-full sm:w-72">
+                <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                <input
+                  type="text"
+                  value={policeSearch}
+                  onChange={(e) => setPoliceSearch(e.target.value)}
+                  placeholder="በመታወቂያ ቁጥር፣ ስም ወይም ማዕረግ..."
+                  className="w-full rounded-xl border border-slate-300 bg-slate-50 py-2 pl-9 pr-3 text-xs focus:border-[#0B2240] focus:bg-white focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 font-bold">
+                    <th className="py-2.5 px-3">የፖሊስ አባል</th>
+                    <th className="py-2.5 px-3">ዲጂታል መታወቂያ ቁጥር</th>
+                    <th className="py-2.5 px-3">ክፍል / አድራሻ</th>
+                    <th className="py-2.5 px-3">የሚያበቃበት ቀን</th>
+                    <th className="py-2.5 px-3">የተገናኙ መሳሪያዎች</th>
+                    <th className="py-2.5 px-3">ሁኔታ</th>
+                    <th className="py-2.5 px-3 text-right">እርምጃ</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredPoliceIds.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-8 text-center text-slate-500">
+                        ምንም የፖሊስ ዲጂታል መታወቂያ አልተገኘም።
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredPoliceIds.map((p) => {
+                      const linkedCount = records.filter(
+                        (r) =>
+                          (r.policeDigitalIdNumber || '').trim().toLowerCase() ===
+                          p.digitalIdNumber.trim().toLowerCase()
+                      ).length;
+                      const isDateExpired = p.expiryDate ? new Date(p.expiryDate) < new Date() : false;
+                      const isActive = p.status === 'ACTIVE' && !isDateExpired;
+                      const nextTwoYears = new Date(new Date().setFullYear(new Date().getFullYear() + 2))
+                        .toISOString()
+                        .split('T')[0];
+                      const yesterday = new Date(Date.now() - 86400000).toISOString().split('T')[0];
+
+                      return (
+                        <tr key={p.id} className="hover:bg-slate-50">
+                          <td className="py-2.5 px-3">
+                            <div className="flex items-center gap-2.5">
+                              <img
+                                src={p.photoUrl || branding.policeLogo}
+                                alt={p.fullName}
+                                className="h-8 w-8 rounded-lg object-cover border border-slate-200 bg-slate-100 shrink-0"
+                              />
+                              <div>
+                                <div className="font-bold text-slate-900">{p.fullName}</div>
+                                <div className="text-[10px] text-slate-500">{p.rank}</div>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 font-mono font-bold text-[#0B2240]">
+                            {p.digitalIdNumber}
+                          </td>
+                          <td className="py-2.5 px-3 text-slate-600">
+                            <div>{p.department}</div>
+                            <div className="text-[10px] text-slate-400">
+                              {p.zone} • {p.phoneNumber}
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 font-mono tabular-nums text-slate-800">
+                            {p.expiryDate || '-'}
+                          </td>
+                          <td className="py-2.5 px-3 font-bold text-indigo-800 tabular-nums">
+                            {linkedCount} መሳሪያ
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <span
+                              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-bold border ${
+                                isActive
+                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                  : 'bg-rose-50 text-rose-800 border-rose-200'
+                              }`}
+                            >
+                              {isActive ? (
+                                <>
+                                  <CheckCircle2 className="h-3 w-3" /> ንቁ (ACTIVE)
+                                </>
+                              ) : (
+                                <>
+                                  <AlertTriangle className="h-3 w-3" /> {p.status === 'SUSPENDED' ? 'የታገደ' : 'ጊዜው ያለፈበት'}
+                                </>
+                              )}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3 text-right">
+                            <div className="flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setPreviewPoliceRecord(p)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[10px] font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                              >
+                                <Eye className="h-3 w-3" /> ፊት/ኋላ እይ
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  renewPoliceDigitalId(p.digitalIdNumber, nextTwoYears, 'ACTIVE');
+                                  triggerSuccess();
+                                }}
+                                className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-emerald-800 cursor-pointer"
+                              >
+                                <RefreshCw className="h-3 w-3" /> አድስ
+                              </button>
+                              {isActive && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    renewPoliceDigitalId(p.digitalIdNumber, yesterday, 'EXPIRED');
+                                    triggerSuccess();
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-rose-700 cursor-pointer"
+                                >
+                                  አግድ
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Front & Back Preview Modal */}
+          {previewPoliceRecord && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs">
+              <div className="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl space-y-4">
+                <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+                  <h3 className="text-base font-black text-[#0B2240]">
+                    የፖሊስ ዲጂታል መታወቂያ (ፊት እና ኋላ) — {previewPoliceRecord.fullName} ({previewPoliceRecord.digitalIdNumber})
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewPoliceRecord(null)}
+                    className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+                  >
+                    <X className="h-5 w-5" />
+                  </button>
+                </div>
+                <PoliceDigitalIdPreview record={previewPoliceRecord} branding={branding} />
+              </div>
+            </div>
+          )}
+
+          {/* Add New Police Digital ID Modal */}
+          {showAddPoliceModal && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs">
+              <div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl space-y-4">
+                <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+                  <h3 className="text-base font-black text-[#0B2240]">
+                    አዲስ የፖሊስ ዲጂታል መታወቂያ መመዝገቢያ
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setShowAddPoliceModal(false)}
+                    className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+                  >
+                    <X className="h-5 w-5" />
+                  </button>
+                </div>
+
+                <form onSubmit={handleAddPoliceMemberSubmit} className="space-y-4 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">ዲጂታል መታወቂያ ቁጥር *</label>
+                      <input
+                        type="text"
+                        required
+                        placeholder="ምሳሌ፡ BGRS-POL-0005"
+                        value={newPolForm.digitalIdNumber}
+                        onChange={(e) => setNewPolForm({ ...newPolForm, digitalIdNumber: e.target.value })}
+                        className="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">ሙሉ ስም *</label>
+                      <input
+                        type="text"
+                        required
+                        value={newPolForm.fullName}
+                        onChange={(e) => setNewPolForm({ ...newPolForm, fullName: e.target.value })}
+                        className="w-full rounded-xl border border-slate-300 px-3 py-2"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">ማዕረግ</label>
+                      <input
+                        type="text"
+                        value={newPolForm.rank}
+                        onChange={(e) => setNewPolForm({ ...newPolForm, rank: e.target.value })}
+                        className="w-full rounded-xl border border-slate-300 px-3 py-2"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">የስራ ክፍል / መምሪያ</label>
+                      <input
+                        type="text"
+                        value={newPolForm.department}
+                        onChange={(e) => setNewPolForm({ ...newPolForm, department: e.target.value })}
+                        className="w-full rounded-xl border border-slate-300 px-3 py-2"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">ስልክ ቁጥር</label>
+                      <input
+                        type="text"
+                        value={newPolForm.phoneNumber}
+                        onChange={(e) => setNewPolForm({ ...newPolForm, phoneNumber: e.target.value })}
+                        className="w-full rounded-xl border border-slate-300 px-3 py-2"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">ዞን / ወረዳ</label>
+                      <input
+                        type="text"
+                        value={newPolForm.zone}
+                        onChange={(e) => setNewPolForm({ ...newPolForm, zone: e.target.value })}
+                        className="w-full rounded-xl border border-slate-300 px-3 py-2"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">የተሰጠበት ቀን</label>
+                      <input
+                        type="date"
+                        value={newPolForm.issueDate}
+                        onChange={(e) => setNewPolForm({ ...newPolForm, issueDate: e.target.value })}
+                        className="w-full rounded-xl border border-slate-300 px-3 py-2"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">የሚያበቃበት ቀን</label>
+                      <input
+                        type="date"
+                        value={newPolForm.expiryDate}
+                        onChange={(e) => setNewPolForm({ ...newPolForm, expiryDate: e.target.value })}
+                        className="w-full rounded-xl border border-slate-300 px-3 py-2"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
+                    <label className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-slate-50 p-3 cursor-pointer hover:bg-slate-100">
+                      <Upload className="h-4 w-4 text-[#0B2240] mb-1" />
+                      <span className="font-bold text-[11px]">{newPolForm.photoUrl ? 'ጉርድ ፎቶ ተጭኗል' : 'ጉርድ ፎቶ ጫን'}</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={(e) => handlePoliceImageUpload(e, 'photoUrl')}
+                        className="hidden"
+                      />
+                    </label>
+                    <label className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-slate-50 p-3 cursor-pointer hover:bg-slate-100">
+                      <Upload className="h-4 w-4 text-[#0B2240] mb-1" />
+                      <span className="font-bold text-[11px]">{newPolForm.frontCardImageUrl ? 'የፊት ገጽ ተጭኗል' : 'የመታወቂያ ፊት ገጽ (አማራጭ)'}</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={(e) => handlePoliceImageUpload(e, 'frontCardImageUrl')}
+                        className="hidden"
+                      />
+                    </label>
+                    <label className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-slate-50 p-3 cursor-pointer hover:bg-slate-100">
+                      <Upload className="h-4 w-4 text-[#0B2240] mb-1" />
+                      <span className="font-bold text-[11px]">{newPolForm.backCardImageUrl ? 'የኋላ ገጽ ተጭኗል' : 'የመታወቂያ ኋላ ገጽ (አማራጭ)'}</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={(e) => handlePoliceImageUpload(e, 'backCardImageUrl')}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+                    <button
+                      type="button"
+                      onClick={() => setShowAddPoliceModal(false)}
+                      className="rounded-xl border border-slate-300 px-4 py-2 font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                      ሰርዝ
+                    </button>
+                    <button
+                      type="submit"
+                      className="rounded-xl bg-[#0B2240] px-5 py-2 font-bold text-white hover:bg-[#13345E] cursor-pointer"
+                    >
+                      መዝግብና አስቀምጥ
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          )}
+        </div>
       ) : (
         <>
           <div className="flex flex-col md:flex-row md:items-center md:justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-xs gap-4">

@@ -1,6 +1,8 @@
 import React, { useEffect, useState, useRef } from 'react';
 import QRCode from 'qrcode';
-import { FirearmRegistration, SystemBranding } from '../types/index.ts';
+import { FirearmRegistration, PoliceDigitalIdRecord, SystemBranding } from '../types/index.ts';
+import { useSystem } from '../context/SystemContext.tsx';
+import { evaluatePermitExpiry } from '../utils/permitExpiry.ts';
 import { FirearmLifecycleModal } from './FirearmLifecycleModal.tsx';
 import { encodeCode128B } from '../utils/barcode.ts';
 import { Printer, ShieldCheck, AlertTriangle, Lock, Download, User, Scissors, Check, SlidersHorizontal, CreditCard, ArrowRightLeft, Archive, Phone } from 'lucide-react';
@@ -13,6 +15,7 @@ interface IdCardViewProps {
   showPrintActions?: boolean;
   allowPrint?: boolean;
   frontOnly?: boolean;
+  policeDigitalIdRecord?: PoliceDigitalIdRecord | null;
 }
 
 export type PrintLayoutMode = 'foldable' | 'sideBySide' | 'duplex' | 'frontOnly' | 'backOnly';
@@ -25,7 +28,9 @@ export const IdCardView: React.FC<IdCardViewProps> = ({
   showPrintActions = true,
   allowPrint = true,
   frontOnly = false,
+  policeDigitalIdRecord = null,
 }) => {
+  const { policeDigitalIds } = useSystem();
   const [qrCodeDataUrl, setQrCodeDataUrl] = useState<string>('');
   const [printLayout, setPrintLayout] = useState<PrintLayoutMode>('foldable');
   const [showCropMarks, setShowCropMarks] = useState<boolean>(true);
@@ -40,8 +45,12 @@ export const IdCardView: React.FC<IdCardViewProps> = ({
     ? branding.policeLogo
     : branding.watermarkLogo || branding.policeLogo;
 
-  // Check if expired: expiry date < today
-  const isExpired = new Date(registration.expiryDate) < new Date();
+  const combinedPoliceIds = policeDigitalIdRecord
+    ? [policeDigitalIdRecord, ...policeDigitalIds]
+    : policeDigitalIds;
+  const expiryEval = evaluatePermitExpiry(registration, combinedPoliceIds);
+  const isExpired = expiryEval.isExpired;
+  const isPoliceLinked = expiryEval.isPoliceLinked;
   const isApproved = registration.status === 'የጸደቀ';
   const isSuspended = registration.status === 'የታገደ';
   const isSurrendered = registration.status === 'ገቢ የተደረገ' || registration.isSurrendered;
@@ -340,8 +349,12 @@ export const IdCardView: React.FC<IdCardViewProps> = ({
 
           {/* Validity Expiry Indicator */}
           <div className="flex flex-col items-center text-center">
-            <span className={`text-[7.5px] font-black ${isExpired ? 'text-red-700' : 'text-blue-950'}`}>
-              የሚያበቃበት፡ {registration.expiryDate}
+            <span className={`text-[7.2px] font-black ${isExpired ? 'text-red-700' : 'text-blue-950'}`}>
+              {isPoliceLinked
+                ? isExpired
+                  ? `ዲጂታል መታወቂያ አልቋል (${expiryEval.effectiveExpiryDate || '-'})`
+                  : 'በፖሊስ ዲጂታል መታወቂያ የሚታደስ'
+                : `የሚያበቃበት፡ ${registration.expiryDate}`}
             </span>
             <span className="text-[6.5px] font-mono font-black text-amber-900 tracking-widest">
               BENISHANGUL GUMUZ POLICE
@@ -460,7 +473,9 @@ export const IdCardView: React.FC<IdCardViewProps> = ({
             </div>
 
             <p className="text-[8px] leading-[1.26] font-bold text-black break-words whitespace-normal">
-              ይህ የመታወቂያ በየአመቱ የሚታደስ ሲሆን መታወቂያዉ ካልታደሰ በየትኛዉም ቦታ ለሚያጋጥማችሁ ችግር ፈቃድ ሰጪ አካል ተጠያቂ አይሆንም፡፡
+              {isPoliceLinked
+                ? 'ይህ ፈቃድ ከፖሊስ ዲጂታል መታወቂያ ጋር የተያያዘ ስለሆነ ዲጂታል መታወቂያው እስካልተቋረጠ ድረስ ራሱን ችሎ አያልቅም፤ ሲታደስ አብሮ ይታደሳል፡፡'
+                : 'ይህ የመታወቂያ በየአመቱ የሚታደስ ሲሆን መታወቂያዉ ካልታደሰ በየትኛዉም ቦታ ለሚያጋጥማችሁ ችግር ፈቃድ ሰጪ አካል ተጠያቂ አይሆንም፡፡'}
             </p>
 
             <div className="space-y-0.5 text-[7.2px] leading-[1.24] font-bold text-black border-t-2 border-black/30 pt-1 break-words whitespace-normal">
@@ -475,7 +490,16 @@ export const IdCardView: React.FC<IdCardViewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-1 border-t-2 border-black/30 pt-1 text-[7.8px] text-black">
           <div className="flex flex-wrap gap-2.5 font-bold text-black">
             <span>የተሰጠበት ቀን፡ <b className="font-black text-black">{registration.registrationDate}</b></span>
-            <span>የሚያበቃበት ቀን፡ <b className={isExpired ? 'font-black text-red-700' : 'font-black text-black'}>{registration.expiryDate}</b></span>
+            {isPoliceLinked ? (
+              <span>
+                የፖሊስ መታወቂያ፡{' '}
+                <b className={isExpired ? 'font-black text-red-700' : 'font-black text-emerald-900'}>
+                  {isExpired ? `ያለፈበት (${expiryEval.effectiveExpiryDate || '-'})` : 'በዲጂታል መታወቂያ የሚታደስ'}
+                </b>
+              </span>
+            ) : (
+              <span>የሚያበቃበት ቀን፡ <b className={isExpired ? 'font-black text-red-700' : 'font-black text-black'}>{registration.expiryDate}</b></span>
+            )}
           </div>
           <div className="font-serif font-black tracking-[0.06em] text-[#7c1111] bg-amber-100 px-2 py-0.5 rounded border border-amber-500/80 shadow-2xs">
             {registration.idCardNumber}
@@ -587,6 +611,11 @@ export const IdCardView: React.FC<IdCardViewProps> = ({
                   }`}>
                     {!isApproved ? 'በሃላፊ ያልጸደቀ' : isExpired ? 'ጊዜው ያለፈበት' : registration.status}
                   </span>
+                  {isPoliceLinked && (
+                    <span className="rounded-md px-2.5 py-0.5 text-[11px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200">
+                      {expiryEval.shortLabel}
+                    </span>
+                  )}
                 </div>
                 <div className="flex flex-wrap items-center gap-2 mt-1">
                   <div className="flex items-center gap-1 text-xs text-[#0B2240] font-bold bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
@@ -594,7 +623,9 @@ export const IdCardView: React.FC<IdCardViewProps> = ({
                     <span>የካርድ ልኬት፡ የኤቲኤም ሳይዝ (ATM CR-80: 85.6 × 54 ሚሜ)</span>
                   </div>
                   <span className="text-xs text-slate-500">
-                    {!allowPrint
+                    {isPoliceLinked
+                      ? `• ${expiryEval.detailLabel}`
+                      : !allowPrint
                       ? '• በግምጃ ቤት ሲስተም ለማየት ብቻ የተዘጋጀ (View-Only)'
                       : !isApproved
                       ? '• ማሳሰቢያ፡ በኮሚሽነሩ ወይም በሃላፊው እስኪጸድቅ ድረስ ፕሪንት አይደረግም፡፡'

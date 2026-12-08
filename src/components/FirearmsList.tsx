@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useSystem } from '../context/SystemContext.tsx';
 import { FirearmRegistration } from '../types/index.ts';
+import { evaluatePermitExpiry } from '../utils/permitExpiry.ts';
 import { FirearmLifecycleModal } from './FirearmLifecycleModal.tsx';
 import {
   Search,
@@ -28,7 +29,7 @@ interface FirearmsListProps {
 export const FirearmsList: React.FC<FirearmsListProps> = ({
   onSelectRecord,
 }) => {
-  const { records, armoryWeapons, deleteRegistration, renewRegistration, user } = useSystem();
+  const { records, armoryWeapons, policeDigitalIds, deleteRegistration, renewRegistration, user } = useSystem();
   const [activeTab, setActiveTab] = useState<'all' | 'idCards' | 'certificates' | 'surrendered' | 'expired'>('all');
   const [searchTerm, setSearchTerm] = useState('');
   const [filterType, setFilterType] = useState('all');
@@ -55,7 +56,7 @@ export const FirearmsList: React.FC<FirearmsListProps> = ({
       return r.status === 'ገቢ የተደረገ' || r.isSurrendered;
     }
     if (activeTab === 'expired') {
-      return new Date(r.expiryDate) < today;
+      return evaluatePermitExpiry(r, policeDigitalIds, today).isExpired;
     }
     return true;
   });
@@ -150,7 +151,7 @@ export const FirearmsList: React.FC<FirearmsListProps> = ({
             }`}
           >
             <AlertTriangle className="h-3.5 w-3.5" />
-            ቀነ-ገደብ ያለፈባቸው ({records.filter(r => new Date(r.expiryDate) < today).length})
+            ቀነ-ገደብ ያለፈባቸው ({records.filter(r => evaluatePermitExpiry(r, policeDigitalIds, today).isExpired).length})
           </button>
         </div>
 
@@ -203,7 +204,8 @@ export const FirearmsList: React.FC<FirearmsListProps> = ({
                 </tr>
               ) : (
                 filteredRecords.map((r) => {
-                  const isExpired = new Date(r.expiryDate) < today;
+                  const expiryEval = evaluatePermitExpiry(r, policeDigitalIds, today);
+                  const isExpired = expiryEval.isExpired;
                   const isApproved = r.status === 'የጸደቀ';
                   const armoryMatch = getArmoryMatch(r);
                   const hasArmoryAlert =
@@ -271,6 +273,14 @@ export const FirearmsList: React.FC<FirearmsListProps> = ({
                               ? 'የታገደ'
                               : 'የጸደቀ'}
                           </span>
+                          {expiryEval.isPoliceLinked && (
+                            <span
+                              title={expiryEval.detailLabel}
+                              className="inline-flex items-center rounded bg-indigo-50 px-1.5 py-0.5 text-[9px] font-bold text-indigo-800 border border-indigo-200"
+                            >
+                              ፖ.ዲ.መ
+                            </span>
+                          )}
                           {hasArmoryAlert && (
                             <span
                               title="የግምጃ ቤት ማስጠንቀቂያ አለ"
@@ -304,7 +314,8 @@ export const FirearmsList: React.FC<FirearmsListProps> = ({
       {/* Full Record Detail & Operations Modal */}
       {detailRecord && (() => {
         const liveRecord = records.find((x) => x.id === detailRecord.id) || detailRecord;
-        const isExpired = new Date(liveRecord.expiryDate) < today;
+        const expiryEval = evaluatePermitExpiry(liveRecord, policeDigitalIds, today);
+        const isExpired = expiryEval.isExpired;
         const isApproved = liveRecord.status === 'የጸደቀ';
         const armoryMatch = getArmoryMatch(liveRecord);
 
@@ -402,8 +413,10 @@ export const FirearmsList: React.FC<FirearmsListProps> = ({
                 </div>
                 <div className="rounded-xl bg-slate-50 border border-slate-200 p-3">
                   <span className="text-[10px] text-slate-500 block">የሚያበቃበት ቀን</span>
-                  <span className={`font-bold tabular-nums ${isExpired ? 'text-rose-600' : 'text-slate-900'}`}>
-                    {liveRecord.expiryDate} {isExpired ? '(ያለፈበት)' : ''}
+                  <span className={`font-bold tabular-nums ${isExpired ? 'text-rose-600' : expiryEval.isPoliceLinked ? 'text-indigo-800' : 'text-slate-900'}`}>
+                    {expiryEval.isPoliceLinked
+                      ? expiryEval.shortLabel
+                      : `${liveRecord.expiryDate}${isExpired ? ' (ያለፈበት)' : ''}`}
                   </span>
                 </div>
                 <div className="rounded-xl bg-slate-50 border border-slate-200 p-3">
