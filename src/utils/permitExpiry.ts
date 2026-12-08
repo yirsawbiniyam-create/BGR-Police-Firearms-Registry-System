@@ -36,7 +36,9 @@ export function evaluatePermitExpiry(
       ? policeDigitalIds.find((p) => (p.digitalIdNumber || '').trim().toLowerCase() === idKey)
       : undefined;
 
-    const effectiveDate = linked?.expiryDate || record.policeIdExpiryDate || record.expiryDate || '';
+    const effectiveDate = linked
+      ? (linked.expiryDate || '')
+      : (record.policeIdExpiryDate || (record.policeIdStatus === 'ACTIVE' ? '' : record.expiryDate) || '');
     const effectiveStatus = linked?.status || record.policeIdStatus;
     const parsedExp = effectiveDate ? new Date(effectiveDate) : null;
     const datePast = Boolean(parsedExp && !isNaN(parsedExp.getTime()) && parsedExp < now);
@@ -51,11 +53,11 @@ export function evaluatePermitExpiry(
       policeIdStatus: effectiveStatus || (datePast ? 'EXPIRED' : 'ACTIVE'),
       linkedPoliceId: linked,
       shortLabel: isExpired
-        ? 'የፖሊስ ዲጂታል መታወቂያ ጊዜው አልፏል'
+        ? 'የፖሊስ ዲጂታል መታወቂያ ጊዜው አልፏል / ታግዷል'
         : 'በፖሊስ ዲጂታል መታወቂያ የሚታደስ',
       detailLabel: isExpired
-        ? `የፖሊስ ዲጂታል መታወቂያው (${effectiveDate}) ስላበቃ ፈቃዱ አብሮ ታግዷል`
-        : `ከፖሊስ ዲጂታል መታወቂያ ጋር የተያያዘ (${effectiveDate || 'ንቁ'}) — መታወቂያው ሲታደስ አብሮ ይታደሳል`,
+        ? `የፖሊስ ዲጂታል መታወቂያው${effectiveDate ? ` (${effectiveDate})` : ''} ስላበቃ ወይም ስለታገደ ፈቃዱ አብሮ ታግዷል`
+        : `ከፖሊስ ዲጂታል መታወቂያ ጋር የተያያዘ (${effectiveDate || 'ንቁ'}) — መታወቂያው ንቁ ሆኖ እስካለ ድረስ አይቋረጥም`,
     };
   }
 

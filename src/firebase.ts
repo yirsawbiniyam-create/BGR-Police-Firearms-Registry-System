@@ -6,39 +6,48 @@ import {
   persistentMultipleTabManager,
   Firestore
 } from "firebase/firestore";
-import { getAuth, Auth } from "firebase/auth";
+import {
+  getAuth,
+  Auth,
+  signInWithEmailAndPassword,
+  signInAnonymously,
+  signOut
+} from "firebase/auth";
 import { getAnalytics, isSupported, Analytics } from "firebase/analytics";
 import { PoliceIdFirebaseConfig } from "./types/index.ts";
 
 export const firebaseConfig = {
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || "",
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || "",
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || "",
-  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || "",
-  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || "",
-  appId: import.meta.env.VITE_FIREBASE_APP_ID || "",
-  measurementId: import.meta.env.VITE_FIREBASE_MEASUREMENT_ID || ""
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || "AIzaSyB03E0SdaOpUIc50w_7Ln7PLnm8jaU9qxg",
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || "bgr-police-firearms-reg-system.firebaseapp.com",
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || "bgr-police-firearms-reg-system",
+  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || "bgr-police-firearms-reg-system.firebasestorage.app",
+  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || "611816430373",
+  appId: import.meta.env.VITE_FIREBASE_APP_ID || "1:611816430373:web:a853abdce20b0ad89e98cc",
+  measurementId: import.meta.env.VITE_FIREBASE_MEASUREMENT_ID || "G-2G8RBT3XT2"
 };
 
 export const partnerFirebaseConfig = {
-  apiKey: import.meta.env.VITE_PARTNER_FIREBASE_API_KEY || "",
-  authDomain: import.meta.env.VITE_PARTNER_FIREBASE_AUTH_DOMAIN || "",
-  projectId: import.meta.env.VITE_PARTNER_FIREBASE_PROJECT_ID || "",
-  storageBucket: import.meta.env.VITE_PARTNER_FIREBASE_STORAGE_BUCKET || "",
-  messagingSenderId: import.meta.env.VITE_PARTNER_FIREBASE_MESSAGING_SENDER_ID || "",
-  appId: import.meta.env.VITE_PARTNER_FIREBASE_APP_ID || "",
-  measurementId: import.meta.env.VITE_PARTNER_FIREBASE_MEASUREMENT_ID || ""
+  apiKey: import.meta.env.VITE_PARTNER_FIREBASE_API_KEY || "AIzaSyCpd5LW_sIXI1zSqMdhYRT3ZE2bGaxSXI4",
+  authDomain: import.meta.env.VITE_PARTNER_FIREBASE_AUTH_DOMAIN || "fregistry-id-system.firebaseapp.com",
+  projectId: import.meta.env.VITE_PARTNER_FIREBASE_PROJECT_ID || "fregistry-id-system",
+  storageBucket: import.meta.env.VITE_PARTNER_FIREBASE_STORAGE_BUCKET || "fregistry-id-system.firebasestorage.app",
+  messagingSenderId: import.meta.env.VITE_PARTNER_FIREBASE_MESSAGING_SENDER_ID || "508405206781",
+  appId: import.meta.env.VITE_PARTNER_FIREBASE_APP_ID || "1:508405206781:web:eddcd80043477257013894",
+  measurementId: import.meta.env.VITE_PARTNER_FIREBASE_MEASUREMENT_ID || "G-RH806FH2HF"
 };
 
+const policeIdApiKey = import.meta.env.VITE_POLICE_ID_FIREBASE_API_KEY || "AIzaSyCM1WAt9B_9oq69F0N2Uhzz5gcV2w3PG40";
+const policeIdProjectId = import.meta.env.VITE_POLICE_ID_FIREBASE_PROJECT_ID || "bg-police-id-system";
+
 export const envPoliceIdFirebaseConfig: PoliceIdFirebaseConfig = {
-  enabled: Boolean(import.meta.env.VITE_POLICE_ID_FIREBASE_API_KEY && import.meta.env.VITE_POLICE_ID_FIREBASE_PROJECT_ID),
-  apiKey: import.meta.env.VITE_POLICE_ID_FIREBASE_API_KEY || "",
-  authDomain: import.meta.env.VITE_POLICE_ID_FIREBASE_AUTH_DOMAIN || "",
-  projectId: import.meta.env.VITE_POLICE_ID_FIREBASE_PROJECT_ID || "",
-  storageBucket: import.meta.env.VITE_POLICE_ID_FIREBASE_STORAGE_BUCKET || "",
-  messagingSenderId: import.meta.env.VITE_POLICE_ID_FIREBASE_MESSAGING_SENDER_ID || "",
-  appId: import.meta.env.VITE_POLICE_ID_FIREBASE_APP_ID || "",
-  collectionName: import.meta.env.VITE_POLICE_ID_COLLECTION || "police_digital_ids"
+  enabled: Boolean(policeIdApiKey && policeIdProjectId),
+  apiKey: policeIdApiKey,
+  authDomain: import.meta.env.VITE_POLICE_ID_FIREBASE_AUTH_DOMAIN || "bg-police-id-system.firebaseapp.com",
+  projectId: policeIdProjectId,
+  storageBucket: import.meta.env.VITE_POLICE_ID_FIREBASE_STORAGE_BUCKET || "bg-police-id-system.firebasestorage.app",
+  messagingSenderId: import.meta.env.VITE_POLICE_ID_FIREBASE_MESSAGING_SENDER_ID || "754188638677",
+  appId: import.meta.env.VITE_POLICE_ID_FIREBASE_APP_ID || "1:754188638677:web:d50e94dbc8a4aacdb9c55c",
+  collectionName: import.meta.env.VITE_POLICE_ID_COLLECTION || "ids"
 };
 
 const isFirebaseConfigured = Boolean(firebaseConfig.apiKey && firebaseConfig.projectId);
@@ -58,6 +67,7 @@ let partnerFirestoreInstance: Firestore | null = null;
 
 let policeIdAppInstance: FirebaseApp | null = null;
 let policeIdFirestoreInstance: Firestore | null = null;
+let policeIdAuthInstance: Auth | null = null;
 
 if (isFirebaseConfigured) {
   try {
@@ -111,6 +121,7 @@ export const initPoliceIdFirebaseClient = async (
       } catch {}
       policeIdAppInstance = null;
       policeIdFirestoreInstance = null;
+      policeIdAuthInstance = null;
     }
     return null;
   }
@@ -123,6 +134,7 @@ export const initPoliceIdFirebaseClient = async (
       if (opts.projectId === cfg.projectId && opts.apiKey === cfg.apiKey) {
         policeIdAppInstance = existing;
         policeIdFirestoreInstance = getFirestore(existing);
+        policeIdAuthInstance = getAuth(existing);
         return policeIdFirestoreInstance;
       }
       await deleteApp(existing);
@@ -140,6 +152,7 @@ export const initPoliceIdFirebaseClient = async (
       appName
     );
     policeIdFirestoreInstance = getFirestore(policeIdAppInstance);
+    policeIdAuthInstance = getAuth(policeIdAppInstance);
     return policeIdFirestoreInstance;
   } catch (err) {
     console.warn("Police Digital ID external Firebase init notice:", err);
@@ -148,6 +161,40 @@ export const initPoliceIdFirebaseClient = async (
 };
 
 export const getPoliceIdDb = (): Firestore | null => policeIdFirestoreInstance;
+export const getPoliceIdAuth = (): Auth | null => policeIdAuthInstance;
+
+export const ensurePoliceIdSignedIn = async (): Promise<boolean> => {
+  if (!policeIdAuthInstance) return false;
+  if (policeIdAuthInstance.currentUser) return true;
+  try {
+    await signInAnonymously(policeIdAuthInstance);
+    return Boolean(policeIdAuthInstance.currentUser);
+  } catch {
+    return false;
+  }
+};
+
+export const signInPoliceIdAuth = async (
+  email: string,
+  password: string
+): Promise<{ ok: boolean; email?: string; error?: string }> => {
+  if (!policeIdAuthInstance) {
+    return { ok: false, error: "የፖሊስ ዲጂታል መታወቂያ ሲስተም ገና አልተገናኘም፡፡" };
+  }
+  try {
+    const cred = await signInWithEmailAndPassword(policeIdAuthInstance, email.trim(), password);
+    return { ok: true, email: cred.user.email || email.trim() };
+  } catch (err: any) {
+    return { ok: false, error: err?.code || err?.message || "auth-error" };
+  }
+};
+
+export const signOutPoliceIdAuth = async (): Promise<void> => {
+  if (!policeIdAuthInstance) return;
+  try {
+    await signOut(policeIdAuthInstance);
+  } catch {}
+};
 
 export const app = appInstance;
 export const db: Firestore = firestoreInstance as Firestore;

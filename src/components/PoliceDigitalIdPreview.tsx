@@ -18,7 +18,7 @@ export const PoliceDigitalIdPreview: React.FC<PoliceDigitalIdPreviewProps> = ({
 
   useEffect(() => {
     QRCode.toDataURL(
-      `BGRS-POLICE-ID:${record.digitalIdNumber}|${record.fullName}|EXP:${record.expiryDate}`,
+      `BGRS-POLICE-ID:${record.digitalIdNumber}|${record.fullName}|EXP:${record.expiryDate || record.status}`,
       {
         width: 180,
         margin: 1,
@@ -48,12 +48,12 @@ export const PoliceDigitalIdPreview: React.FC<PoliceDigitalIdPreviewProps> = ({
           <span>
             {isValid
               ? `✅ ትክክለኛ እና ንቁ የፖሊስ ዲጂታል መታወቂያ (${record.digitalIdNumber})`
-              : `⚠️ ይህ የፖሊስ ዲጂታል መታወቂያ ጊዜው ያለፈበት ወይም የታገደ ነው (${record.expiryDate})`}
+              : `⚠️ ይህ የፖሊስ ዲጂታል መታወቂያ ጊዜው ያለፈበት ወይም የታገደ ነው${record.expiryDate ? ` (${record.expiryDate})` : ''}`}
           </span>
         </div>
         <span className="inline-flex items-center gap-1 rounded-md bg-white/80 px-2 py-0.5 text-[10px] font-mono border border-current/20">
           <Calendar className="h-3 w-3" />
-          የሚያበቃበት፡ {record.expiryDate}
+          {record.expiryDate ? `የሚያበቃበት፡ ${record.expiryDate}` : isValid ? 'ሁኔታ፡ ጸድቋል / ንቁ' : 'ሁኔታ፡ የታገደ / ያልጸደቀ'}
         </span>
       </div>
 
@@ -148,9 +148,9 @@ export const PoliceDigitalIdPreview: React.FC<PoliceDigitalIdPreviewProps> = ({
 
               {/* Footer */}
               <div className="mt-2 flex items-center justify-between border-t border-blue-900/20 pt-1.5 text-[9.5px] font-bold">
-                <span className="text-slate-600">የተሰጠበት፡ {record.issueDate}</span>
+                <span className="text-slate-600">የተሰጠበት፡ {record.issueDate || '-'}</span>
                 <span className={isValid ? 'text-emerald-800' : 'text-rose-700'}>
-                  የሚያበቃበት፡ {record.expiryDate}
+                  {record.expiryDate ? `የሚያበቃበት፡ ${record.expiryDate}` : isValid ? 'ሁኔታ፡ ንቁ / የጸደቀ' : 'ሁኔታ፡ የታገደ / ያልጸደቀ'}
                 </span>
               </div>
             </div>

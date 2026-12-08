@@ -30,6 +30,11 @@ import {
   Sparkles,
   Image as ImageIcon,
   X,
+  LogIn,
+  KeyRound,
+  Copy,
+  Check,
+  Loader2,
 } from 'lucide-react';
 
 const CUSTOM_OPTION = '__CUSTOM__';
@@ -59,6 +64,9 @@ export const DispatchFormView: React.FC<DispatchFormViewProps> = ({
     records,
     branding,
     policeDigitalIds,
+    policeIdError,
+    policeIdAuthEmail,
+    signInPoliceIdSystem,
     lookupPoliceDigitalId,
     requestWeaponDispatch,
   } = useSystem();
@@ -111,6 +119,11 @@ export const DispatchFormView: React.FC<DispatchFormViewProps> = ({
   const [isLookingUpPoliceId, setIsLookingUpPoliceId] = useState(false);
   const [verifiedPoliceId, setVerifiedPoliceId] = useState<PoliceDigitalIdRecord | null>(null);
   const [policeLookupError, setPoliceLookupError] = useState<string | null>(null);
+  const [extAuthEmail, setExtAuthEmail] = useState('');
+  const [extAuthPassword, setExtAuthPassword] = useState('');
+  const [extAuthLoading, setExtAuthLoading] = useState(false);
+  const [extAuthFeedback, setExtAuthFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [copiedRule, setCopiedRule] = useState(false);
 
   const [faydaIdNumber, setFaydaIdNumber] = useState('');
   const [faydaFrontPhotoUrl, setFaydaFrontPhotoUrl] = useState('');
@@ -716,10 +729,113 @@ export const DispatchFormView: React.FC<DispatchFormViewProps> = ({
                       </div>
                     )}
 
-                    {policeLookupError && (
-                      <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-bold text-rose-800">
-                        <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-                        <span>{policeLookupError}</span>
+                    {(policeLookupError || policeIdError) && (
+                      <div className="space-y-3">
+                        <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-bold text-rose-800">
+                          <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                          <span>{policeIdError || policeLookupError}</span>
+                        </div>
+
+                        {(policeIdError || '').includes('permission-denied') && !policeIdAuthEmail && (
+                          <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 space-y-3">
+                            <div className="flex items-start gap-2">
+                              <KeyRound className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
+                              <div>
+                                <p className="text-xs font-black text-[#0B2240]">
+                                  ፈጣን መፍትሄ፡ በbg-police-id-system አካውንት ይግቡና በቀጥታ ያንብቡ
+                                </p>
+                                <p className="text-[11px] text-slate-700 mt-0.5">
+                                  የውጪው የፖሊስ ዲጂታል መታወቂያ ሲስተም ያለ መግቢያ (Login) መረጃ እንዳይነበብ ገድቧል፡፡ የፖሊስ ዲጂታል መታወቂያ ሲስተም ኢሜይልና የይለፍ ቃልዎን አስገብተው ሲገቡ መታወቂያውን ወዲያውኑ ያነባል፡፡
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-end">
+                              <div>
+                                <label className="block text-[10.5px] font-bold text-slate-700 mb-1">
+                                  ኢሜይል (bg-police-id-system)
+                                </label>
+                                <input
+                                  type="email"
+                                  value={extAuthEmail}
+                                  onChange={(e) => setExtAuthEmail(e.target.value)}
+                                  placeholder="admin@bgpolice.gov.et"
+                                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[10.5px] font-bold text-slate-700 mb-1">
+                                  የይለፍ ቃል (Password)
+                                </label>
+                                <input
+                                  type="password"
+                                  value={extAuthPassword}
+                                  onChange={(e) => setExtAuthPassword(e.target.value)}
+                                  placeholder="••••••••"
+                                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
+                                />
+                              </div>
+                              <button
+                                type="button"
+                                disabled={extAuthLoading || !extAuthEmail.trim() || !extAuthPassword}
+                                onClick={async () => {
+                                  setExtAuthLoading(true);
+                                  setExtAuthFeedback(null);
+                                  const res = await signInPoliceIdSystem(extAuthEmail, extAuthPassword);
+                                  setExtAuthLoading(false);
+                                  setExtAuthFeedback({ ok: res.success, text: res.message });
+                                  if (res.success) {
+                                    setExtAuthPassword('');
+                                    if (policeIdQuery.trim()) {
+                                      await handleLookupPoliceId();
+                                    }
+                                  }
+                                }}
+                                className="flex items-center justify-center gap-1.5 rounded-xl bg-[#0B2240] px-4 py-2 text-xs font-bold text-white hover:bg-[#13345E] disabled:opacity-50 cursor-pointer"
+                              >
+                                {extAuthLoading ? (
+                                  <Loader2 className="h-4 w-4 animate-spin" />
+                                ) : (
+                                  <LogIn className="h-4 w-4 text-amber-400" />
+                                )}
+                                <span>ግባና መታወቂያ ፈልግ</span>
+                              </button>
+                            </div>
+
+                            {extAuthFeedback && (
+                              <div
+                                className={`rounded-lg border p-2 text-[11px] font-bold ${
+                                  extAuthFeedback.ok
+                                    ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                                    : 'border-rose-200 bg-rose-50 text-rose-900'
+                                }`}
+                              >
+                                {extAuthFeedback.text}
+                              </div>
+                            )}
+
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-amber-200 pt-2 text-[10.5px] text-slate-700">
+                              <span>
+                                ወይም በ<code className="font-mono font-bold">bg-police-id-system</code> Firestore Rules ውስጥ <code className="font-mono font-bold">match /ids/&#123;id&#125; &#123; allow read: if true; &#125;</code> ይፍቀዱ፡፡
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  navigator.clipboard
+                                    ?.writeText(`match /ids/{id} {\n  allow read: if true;\n}`)
+                                    .then(() => {
+                                      setCopiedRule(true);
+                                      setTimeout(() => setCopiedRule(false), 2500);
+                                    });
+                                }}
+                                className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-white px-2 py-1 text-[10px] font-bold text-slate-800 hover:bg-amber-100 cursor-pointer"
+                              >
+                                {copiedRule ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
+                                {copiedRule ? 'Rule ተቀድቷል' : 'Rule ቅዳ'}
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     )}
 
@@ -728,7 +844,7 @@ export const DispatchFormView: React.FC<DispatchFormViewProps> = ({
                         <PoliceDigitalIdPreview record={verifiedPoliceId} branding={branding} />
 
                         <div className="rounded-xl border border-sky-200 bg-sky-50 p-3 text-[11px] text-sky-950">
-                          <b>የፈቃድ እድሳት ማስታወሻ፡</b> ለዚህ የፖሊስ አባል የሚወጣ ሽጉጥ/መሳሪያ መታወቂያ በራሱ 1 ዓመት ኤክስፓየር አያደርግም፤ ከፖሊስ ዲጂታል መታወቂያው ({verifiedPoliceId.expiryDate}) ጋር ተሳስሮ አባሉ መታወቂያውን ሲያሳድስ አብሮ ይታደሳል፣ ሳያሳድስ ካለፈ ግን በራስ-ሰር ያበቃል፡፡
+                          <b>የፈቃድ እድሳት ማስታወሻ፡</b> ለዚህ የፖሊስ አባል የሚወጣ ሽጉጥ/መሳሪያ መታወቂያ በራሱ 1 ዓመት ኤክስፓየር አያደርግም፤ ከፖሊስ ዲጂታል መታወቂያው ({verifiedPoliceId.expiryDate || 'ንቁ'}) ጋር ተሳስሮ አባሉ መታወቂያውን ሲያሳድስ አብሮ ይታደሳል፣ ሳያሳድስ ካለፈ ግን በራስ-ሰር ያበቃል፡፡
                         </div>
 
                         <div className="flex flex-wrap items-center justify-end gap-2">

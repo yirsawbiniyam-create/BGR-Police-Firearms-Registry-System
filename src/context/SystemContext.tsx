@@ -32,7 +32,12 @@ import {
   envPoliceIdFirebaseConfig,
   initPoliceIdFirebaseClient,
   getPoliceIdDb,
+  getPoliceIdAuth,
+  ensurePoliceIdSignedIn,
+  signInPoliceIdAuth,
+  signOutPoliceIdAuth,
 } from '../firebase.ts';
+import { onAuthStateChanged } from 'firebase/auth';
 import { 
   collection, 
   doc, 
@@ -42,6 +47,11 @@ import {
   onSnapshot, 
   getDoc,
   getDocs,
+  getDocFromServer,
+  getDocsFromServer,
+  query,
+  where,
+  limit,
   writeBatch 
 } from 'firebase/firestore';
 import { idbGet, idbSet } from '../utils/indexedDbStorage.ts';
@@ -78,6 +88,10 @@ interface SystemContextType {
   policeDigitalIds: PoliceDigitalIdRecord[];
   policeIdConnection: PoliceIdFirebaseConfig;
   policeIdSyncStatus: 'synced' | 'syncing' | 'offline' | 'internal';
+  policeIdError: string | null;
+  policeIdAuthEmail: string | null;
+  signInPoliceIdSystem: (email: string, password: string) => Promise<{ success: boolean; message: string }>;
+  signOutPoliceIdSystem: () => Promise<void>;
   branding: SystemBranding;
   firestoreStatus: 'synced' | 'syncing' | 'offline';
   partnerSyncStatus: 'synced' | 'syncing' | 'offline' | 'disabled';
@@ -755,6 +769,9 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (saved) {
         const parsed = JSON.parse(saved) as PoliceIdFirebaseConfig;
         if (parsed && parsed.enabled && parsed.apiKey && parsed.projectId) {
+          if (parsed.projectId === 'bg-police-id-system' && (!parsed.collectionName || parsed.collectionName === 'police_digital_ids')) {
+            return { ...parsed, collectionName: 'ids' };
+          }
           return parsed;
         }
       }
@@ -765,6 +782,9 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [policeIdSyncStatus, setPoliceIdSyncStatus] = useState<'synced' | 'syncing' | 'offline' | 'internal'>(
     envPoliceIdFirebaseConfig.enabled ? 'syncing' : 'internal'
   );
+  const [policeIdError, setPoliceIdError] = useState<string | null>(null);
+  const [policeIdAuthEmail, setPoliceIdAuthEmail] = useState<string | null>(null);
+  const [policeIdAuthRevision, setPoliceIdAuthRevision] = useState<number>(0);
 
   // Branding & Assets state
   const [branding, setBranding] = useState<SystemBranding>(() => {
@@ -840,7 +860,12 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             setPoliceDigitalIds(cachedPoliceIds);
           }
           if (cachedPoliceConn && cachedPoliceConn.projectId) {
-            setPoliceIdConnection(cachedPoliceConn);
+            setPoliceIdConnection(
+              cachedPoliceConn.projectId === 'bg-police-id-system' &&
+                (!cachedPoliceConn.collectionName || cachedPoliceConn.collectionName === 'police_digital_ids')
+                ? { ...cachedPoliceConn, collectionName: 'ids' }
+                : cachedPoliceConn
+            );
           }
           if (cachedBranding && Object.keys(cachedBranding).length > 0) {
             setBranding((prev) => ({
@@ -865,100 +890,130 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     };
   }, []);
 
+  // Helper to apply system_config snapshot (branding, logos, credentials, connection) cleanly
+  const applySystemConfigSnapshot = (snapshot: {
+    forEach: (cb: (docSnap: { id: string; data: () => Record<string, any> }) => void) => void;
+    metadata?: { fromCache?: boolean };
+  }) => {
+    let mergedBranding: Partial<SystemBranding> = {};
+    let hasArmoryBrandingDoc = false;
+    let hasArmoryCredsDoc = false;
+
+    const assetDocMap: Record<string, keyof SystemBranding> = {
+      asset_policeLogo: 'policeLogo',
+      asset_watermarkLogo: 'watermarkLogo',
+      asset_bgrsFlag: 'bgrsFlag',
+      asset_ethiopiaFlag: 'ethiopiaFlag',
+      asset_officialStampSeal: 'officialStampSeal',
+      asset_approverSig: 'defaultApproverSignature',
+      asset_registrarSig: 'defaultRegistrarSignature',
+    };
+
+    snapshot.forEach((docSnap) => {
+      if (docSnap.id === 'armory_branding') {
+        hasArmoryBrandingDoc = true;
+        const data = docSnap.data();
+        if (data) {
+          Object.assign(mergedBranding, data);
+        }
+      } else if (docSnap.id === 'armory_auth_credentials') {
+        hasArmoryCredsDoc = true;
+        const credData = docSnap.data();
+        if (credData?.admin?.username && credData?.official) {
+          setCredentials(credData as SystemCredentials);
+          idbSet('armory_auth_credentials_v2', credData);
+          try {
+            localStorage.setItem(STORAGE_KEYS.CREDENTIALS, JSON.stringify(credData));
+          } catch {}
+        }
+      } else if (docSnap.id === 'police_id_connection') {
+        const rawConn = docSnap.data() as PoliceIdFirebaseConfig;
+        if (rawConn && typeof rawConn.enabled === 'boolean') {
+          const connData =
+            rawConn.projectId === 'bg-police-id-system' &&
+            (!rawConn.collectionName || rawConn.collectionName === 'police_digital_ids')
+              ? { ...rawConn, collectionName: 'ids' }
+              : rawConn;
+          setPoliceIdConnection(connData);
+          idbSet('police_id_connection', connData);
+          try {
+            localStorage.setItem(STORAGE_KEYS.POLICE_ID_CONN, JSON.stringify(connData));
+          } catch {}
+        }
+      }
+    });
+
+    // Apply asset_* overrides AFTER armory_branding so large split assets always win
+    snapshot.forEach((docSnap) => {
+      if (docSnap.id in assetDocMap) {
+        const fieldKey = assetDocMap[docSnap.id];
+        const val = docSnap.data()?.value;
+        if (val && typeof val === 'string') {
+          (mergedBranding as any)[fieldKey] = val;
+        }
+      }
+    });
+
+    if (Object.keys(mergedBranding).length > 0) {
+      setBranding((prev) => {
+        const updated = {
+          ...prev,
+          ...mergedBranding,
+          watermarkLogo: mergedBranding.watermarkLogo || prev.watermarkLogo || DEFAULT_POLICE_WATERMARK,
+        };
+        idbSet('armory_branding_v2', updated);
+        try {
+          localStorage.setItem(STORAGE_KEYS.BRANDING, JSON.stringify(updated));
+        } catch {}
+        return updated;
+      });
+    }
+
+    if (db && !snapshot.metadata?.fromCache) {
+      if (!hasArmoryBrandingDoc) {
+        setDoc(doc(db, 'system_config', 'armory_branding'), {
+          commissionNameAm: DEFAULT_BRANDING.commissionNameAm,
+          commissionNameEn: DEFAULT_BRANDING.commissionNameEn,
+          processNameAm: DEFAULT_BRANDING.processNameAm,
+          processNameEn: DEFAULT_BRANDING.processNameEn,
+          contactPhone: DEFAULT_BRANDING.contactPhone,
+        }).catch((e) => {
+          console.warn('Initial armory branding cloud seed notice:', e);
+        });
+      }
+
+      if (!hasArmoryCredsDoc) {
+        setDoc(doc(db, 'system_config', 'armory_auth_credentials'), DEFAULT_CREDENTIALS).catch((e) => {
+          console.warn('Initial armory auth credentials cloud seed notice:', e);
+        });
+      }
+    }
+  };
+
   // Firestore Real-Time Listener for Armory System Branding & Isolated Armory Credentials
   useEffect(() => {
+    if (!db) return;
     let unsubscribeBranding: (() => void) | null = null;
     try {
       const configCol = collection(db, 'system_config');
       unsubscribeBranding = onSnapshot(
         configCol,
         (snapshot) => {
-          let mergedBranding: Partial<SystemBranding> = {};
-          let hasArmoryBrandingDoc = false;
-          let hasArmoryCredsDoc = false;
-
-          const assetDocMap: Record<string, keyof SystemBranding> = {
-            asset_policeLogo: 'policeLogo',
-            asset_watermarkLogo: 'watermarkLogo',
-            asset_bgrsFlag: 'bgrsFlag',
-            asset_ethiopiaFlag: 'ethiopiaFlag',
-            asset_officialStampSeal: 'officialStampSeal',
-            asset_approverSig: 'defaultApproverSignature',
-            asset_registrarSig: 'defaultRegistrarSignature',
-          };
-
-          snapshot.forEach((docSnap) => {
-            if (docSnap.id === 'armory_branding') {
-              hasArmoryBrandingDoc = true;
-              const data = docSnap.data();
-              if (data) {
-                Object.assign(mergedBranding, data);
-              }
-            } else if (docSnap.id === 'armory_auth_credentials') {
-              hasArmoryCredsDoc = true;
-              const credData = docSnap.data();
-              if (credData?.admin?.username && credData?.official) {
-                setCredentials(credData as SystemCredentials);
-                idbSet('armory_auth_credentials_v2', credData);
-                try {
-                  localStorage.setItem(STORAGE_KEYS.CREDENTIALS, JSON.stringify(credData));
-                } catch {}
-              }
-            } else if (docSnap.id === 'police_id_connection') {
-              const connData = docSnap.data() as PoliceIdFirebaseConfig;
-              if (connData && typeof connData.enabled === 'boolean') {
-                setPoliceIdConnection(connData);
-                idbSet('police_id_connection', connData);
-                try {
-                  localStorage.setItem(STORAGE_KEYS.POLICE_ID_CONN, JSON.stringify(connData));
-                } catch {}
-              }
-            } else if (docSnap.id in assetDocMap) {
-              const fieldKey = assetDocMap[docSnap.id];
-              const val = docSnap.data()?.value;
-              if (val && typeof val === 'string') {
-                (mergedBranding as any)[fieldKey] = val;
-              }
-            }
-          });
-
-          if (Object.keys(mergedBranding).length > 0) {
-            setBranding((prev) => {
-              const updated = {
-                ...prev,
-                ...mergedBranding,
-                watermarkLogo: mergedBranding.watermarkLogo || prev.watermarkLogo || DEFAULT_POLICE_WATERMARK,
-              };
-              idbSet('armory_branding_v2', updated);
-              try {
-                localStorage.setItem(STORAGE_KEYS.BRANDING, JSON.stringify(updated));
-              } catch {}
-              return updated;
-            });
-          }
-
-          if (!hasArmoryBrandingDoc) {
-            setDoc(doc(db, 'system_config', 'armory_branding'), {
-              commissionNameAm: DEFAULT_BRANDING.commissionNameAm,
-              commissionNameEn: DEFAULT_BRANDING.commissionNameEn,
-              processNameAm: DEFAULT_BRANDING.processNameAm,
-              processNameEn: DEFAULT_BRANDING.processNameEn,
-              contactPhone: DEFAULT_BRANDING.contactPhone,
-            }).catch((e) => {
-              console.warn('Initial armory branding cloud seed notice:', e);
-            });
-          }
-
-          if (!hasArmoryCredsDoc) {
-            setDoc(doc(db, 'system_config', 'armory_auth_credentials'), DEFAULT_CREDENTIALS).catch((e) => {
-              console.warn('Initial armory auth credentials cloud seed notice:', e);
-            });
-          }
+          applySystemConfigSnapshot(snapshot);
         },
         (error) => {
           console.warn('Branding cloud sync notice (using cached defaults):', error);
         }
       );
+
+      // Force an immediate server fetch so a newly switched computer never stays on stale cache
+      getDocsFromServer(configCol)
+        .then((serverSnap) => {
+          if (!serverSnap.empty) {
+            applySystemConfigSnapshot(serverSnap);
+          }
+        })
+        .catch(() => {});
     } catch (err) {
       console.warn('Branding listener error:', err);
     }
@@ -1020,9 +1075,12 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     if (db) {
       try {
-        setDoc(doc(db, 'firearms_records', id), sanitizedPayload, { merge: true }).catch((e) => {
-          console.warn('Primary Firestore write notice (local state maintained):', e);
-        });
+        setDoc(doc(db, 'firearms_records', id), sanitizedPayload, { merge: true })
+          .then(() => setFirestoreStatus('synced'))
+          .catch((e) => {
+            console.warn('Primary Firestore write notice (local state maintained):', e);
+            setFirestoreStatus('offline');
+          });
       } catch (e) {
         console.warn('Primary Firestore write notice:', e);
       }
@@ -1080,6 +1138,9 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 });
               }
             } else {
+              // Never seed from a cold local cache snapshot before server responds
+              if (snapshot.metadata.fromCache) return;
+
               // Primary is empty: check Partner DB first so existing partner records sync in without seed collisions
               const partnerSnap = partnerClient
                 ? await getDocs(collection(partnerClient, 'firearms_records')).catch(() => null)
@@ -1255,9 +1316,12 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     armoryPartnerMapRef.current.set(id, weapon);
     const payload = sanitizeForFirestore(weapon) as Record<string, any>;
     if (db) {
-      setDoc(doc(db, 'commission_armory', id), payload, { merge: true }).catch((e) =>
-        console.warn('Primary armory write warning:', e)
-      );
+      setDoc(doc(db, 'commission_armory', id), payload, { merge: true })
+        .then(() => setFirestoreStatus('synced'))
+        .catch((e) => {
+          console.warn('Primary armory write warning:', e);
+          setFirestoreStatus('offline');
+        });
     }
     if (partnerDb) {
       setDoc(doc(partnerDb, 'commission_armory', id), payload, { merge: true }).catch((e) =>
@@ -1271,9 +1335,12 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     ammoPartnerMapRef.current.set(id, stock);
     const payload = sanitizeForFirestore(stock) as Record<string, any>;
     if (db) {
-      setDoc(doc(db, 'ammunition_stock', id), payload, { merge: true }).catch((e) =>
-        console.warn('Primary ammo write warning:', e)
-      );
+      setDoc(doc(db, 'ammunition_stock', id), payload, { merge: true })
+        .then(() => setFirestoreStatus('synced'))
+        .catch((e) => {
+          console.warn('Primary ammo write warning:', e);
+          setFirestoreStatus('offline');
+        });
     }
     if (partnerDb) {
       setDoc(doc(partnerDb, 'ammunition_stock', id), payload, { merge: true }).catch((e) =>
@@ -1312,6 +1379,7 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 });
               }
             } else {
+              if (snapshot.metadata.fromCache) return;
               const pSnap = partnerClient ? await getDocs(collection(partnerClient, 'commission_armory')).catch(() => null) : null;
               if (pSnap && !pSnap.empty) {
                 pSnap.forEach((d) => {
@@ -1343,6 +1411,7 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               ammoPrimaryMapRef.current = nextMap;
               syncMergedAmmoToState();
             } else {
+              if (snapshot.metadata.fromCache) return;
               const pSnap = partnerClient ? await getDocs(collection(partnerClient, 'ammunition_stock')).catch(() => null) : null;
               if (pSnap && !pSnap.empty) {
                 pSnap.forEach((d) => {
@@ -1361,6 +1430,35 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           },
           () => {}
         );
+
+        // Fetch authoritative server state on startup so another computer sees latest work & reports immediately
+        getDocsFromServer(collection(db, 'commission_armory'))
+          .then((srvSnap) => {
+            if (!srvSnap.empty) {
+              const nextMap = new Map<string, ArmoryWeapon>();
+              srvSnap.forEach((d) => {
+                const w = d.data() as ArmoryWeapon;
+                nextMap.set(w.id, w);
+              });
+              armoryPrimaryMapRef.current = nextMap;
+              syncMergedArmoryToState();
+            }
+          })
+          .catch(() => {});
+
+        getDocsFromServer(collection(db, 'ammunition_stock'))
+          .then((srvSnap) => {
+            if (!srvSnap.empty) {
+              const nextMap = new Map<string, AmmunitionStock>();
+              srvSnap.forEach((d) => {
+                const a = d.data() as AmmunitionStock;
+                nextMap.set(a.id, a);
+              });
+              ammoPrimaryMapRef.current = nextMap;
+              syncMergedAmmoToState();
+            }
+          })
+          .catch(() => {});
       } catch {}
     }
 
@@ -1434,7 +1532,7 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     };
   }, []);
 
-  // Police Digital ID Sync (Primary Firestore + Optional External Police Digital ID Firebase DB)
+  // Police Digital ID Sync (Primary Firestore + External bg-police-id-system Firebase DB)
   const syncMergedPoliceIdsToState = () => {
     const mergedMap = new Map<string, PoliceDigitalIdRecord>();
     policeIdPrimaryMapRef.current.forEach((rec, key) => mergedMap.set(key, rec));
@@ -1442,7 +1540,7 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const existing = mergedMap.get(key);
       const rTs = new Date(rec.updatedAt || 0).getTime() || 0;
       const eTs = existing ? new Date(existing.updatedAt || 0).getTime() || 0 : 0;
-      if (!existing || rTs >= eTs) {
+      if (!existing || rTs >= eTs || rec.fullName) {
         mergedMap.set(key, rec);
       }
     });
@@ -1460,56 +1558,98 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const normalizeRawPoliceIdDoc = (docId: string, raw: Record<string, any>): PoliceDigitalIdRecord => {
     const digitalIdNumber = String(
-      raw.digitalIdNumber ||
+      raw.id_number ||
+        raw.digitalIdNumber ||
         raw.policeIdNumber ||
         raw.policeDigitalIdNumber ||
         raw.idNumber ||
-        raw.id_number ||
+        raw.badge_number ||
         raw.badgeNumber ||
         raw.badgeId ||
         raw.memberId ||
         raw.officerId ||
         docId
     ).trim();
+
     const expiryDate = String(
-      raw.expiryDate || raw.expiry_date || raw.expiresAt || raw.expireDate || raw.validUntil || raw.validTo || '2028-12-30'
-    );
-    const isPast = new Date(expiryDate) < new Date();
-    const rawStatus = String(raw.status || raw.cardStatus || raw.state || '').toUpperCase();
+      raw.expiryDate || raw.expiry_date || raw.expiresAt || raw.expireDate || raw.validUntil || raw.validTo || ''
+    ).trim();
+
+    const parsedExp = expiryDate ? new Date(expiryDate) : null;
+    const isPast = Boolean(parsedExp && !isNaN(parsedExp.getTime()) && parsedExp < new Date());
+    const rawStatus = String(raw.status || raw.cardStatus || raw.state || '').trim().toUpperCase();
+
     const status: 'ACTIVE' | 'EXPIRED' | 'SUSPENDED' =
-      rawStatus === 'SUSPENDED' || rawStatus === 'REVOKED' || rawStatus === 'INACTIVE' || rawStatus === 'ታግዷል'
+      raw.deleted === true ||
+      rawStatus === 'SUSPENDED' ||
+      rawStatus === 'REVOKED' ||
+      rawStatus === 'INACTIVE' ||
+      rawStatus === 'REJECTED' ||
+      rawStatus === 'PENDING' ||
+      rawStatus === 'NEEDS_CORRECTION' ||
+      rawStatus === 'ታግዷል'
         ? 'SUSPENDED'
         : rawStatus === 'EXPIRED' || rawStatus === 'ያለፈበት' || isPast
         ? 'EXPIRED'
         : 'ACTIVE';
 
+    const rawIssueDate =
+      raw.issueDate ||
+      raw.issue_date ||
+      raw.issuedAt ||
+      raw.approved_at ||
+      raw.created_at ||
+      '';
+    const issueDate = rawIssueDate ? String(rawIssueDate).split('T')[0] : '2025-01-01';
+
     return {
       id: String(raw.id || docId),
       digitalIdNumber,
-      fullName: String(raw.fullName || raw.full_name || raw.amharicName || raw.nameAm || raw.name || ''),
-      rank: String(raw.rank || raw.title || raw.position || 'የፖሊስ አባል'),
-      department: String(raw.department || raw.division || raw.unit || raw.station || 'የቤ/ጉ/ክ ፖሊስ ኮሚሽን'),
+      fullName: String(
+        raw.full_name_am ||
+          raw.fullName ||
+          raw.full_name ||
+          raw.full_name_en ||
+          raw.amharicName ||
+          raw.nameAm ||
+          raw.name ||
+          ''
+      ).trim(),
+      rank: String(raw.rank_am || raw.rank || raw.rank_en || raw.title || raw.position || 'የፖሊስ አባል').trim(),
+      department: String(
+        raw.responsibility_am ||
+          raw.department ||
+          raw.responsibility_en ||
+          raw.division ||
+          raw.unit ||
+          raw.station ||
+          'የቤ/ጉ/ክ ፖሊስ ኮሚሽን'
+      ).trim(),
       zone: String(raw.zone || 'አሶሳ ዞን'),
       woreda: String(raw.woreda || 'አሶሳ ከተማ'),
       kebele: raw.kebele ? String(raw.kebele) : undefined,
-      phoneNumber: String(raw.phoneNumber || raw.phone || raw.mobile || raw.tel || ''),
-      bloodGroup: raw.bloodGroup || raw.bloodType ? String(raw.bloodGroup || raw.bloodType) : undefined,
-      photoUrl: String(raw.photoUrl || raw.photo || raw.avatar || raw.imageUrl || DEFAULT_SAMPLE_PHOTO),
+      phoneNumber: String(raw.phone || raw.phoneNumber || raw.mobile || raw.tel || '').trim(),
+      bloodGroup:
+        raw.blood_type || raw.bloodGroup || raw.bloodType
+          ? String(raw.blood_type || raw.bloodGroup || raw.bloodType).trim()
+          : undefined,
+      photoUrl: String(raw.photo_url || raw.photoUrl || raw.photo || raw.avatar || raw.imageUrl || DEFAULT_SAMPLE_PHOTO),
       frontCardImageUrl:
         raw.frontCardImageUrl || raw.frontIdImageUrl || raw.frontImage || raw.frontPhoto || undefined,
       backCardImageUrl:
         raw.backCardImageUrl || raw.backIdImageUrl || raw.backImage || raw.backPhoto || undefined,
-      signatureUrl: raw.signatureUrl || raw.signature || undefined,
-      issueDate: String(raw.issueDate || raw.issue_date || raw.issuedAt || '2025-01-01'),
+      signatureUrl: raw.commissioner_signature || raw.signatureUrl || raw.signature || undefined,
+      issueDate,
       expiryDate,
       status,
       lastRenewedAt: raw.lastRenewedAt ? String(raw.lastRenewedAt) : undefined,
-      updatedAt: String(raw.updatedAt || new Date().toISOString()),
+      updatedAt: String(raw.updatedAt || raw.approved_at || raw.created_at || new Date().toISOString()),
     };
   };
 
   useEffect(() => {
     let unsubPrimaryPolice: (() => void) | null = null;
+    let unsubExternalAuth: (() => void) | null = null;
     const unsubExternalList: Array<() => void> = [];
     let cancelled = false;
 
@@ -1519,6 +1659,7 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           collection(db, 'police_digital_ids'),
           (snap) => {
             if (snap.empty) {
+              if (snap.metadata.fromCache) return;
               INITIAL_SEED_POLICE_IDS.forEach((item) => {
                 policeIdPrimaryMapRef.current.set(item.digitalIdNumber.toLowerCase(), item);
                 setDoc(doc(db, 'police_digital_ids', item.id), sanitizeForFirestore(item) as Record<string, any>).catch(() => {});
@@ -1526,7 +1667,9 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             } else {
               const nextMap = new Map<string, PoliceDigitalIdRecord>();
               snap.forEach((d) => {
-                const rec = normalizeRawPoliceIdDoc(d.id, d.data());
+                const raw = d.data();
+                if (raw?.deleted === true) return;
+                const rec = normalizeRawPoliceIdDoc(d.id, raw);
                 nextMap.set(rec.digitalIdNumber.toLowerCase(), rec);
               });
               policeIdPrimaryMapRef.current = nextMap;
@@ -1541,50 +1684,122 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     (async () => {
       if (policeIdConnection.enabled && policeIdConnection.apiKey && policeIdConnection.projectId) {
         setPoliceIdSyncStatus('syncing');
+        setPoliceIdError(null);
         const extDb = await initPoliceIdFirebaseClient(policeIdConnection);
         if (cancelled) return;
-        if (extDb) {
-          const candidateCols = Array.from(
-            new Set([
-              policeIdConnection.collectionName?.trim() || 'police_digital_ids',
-              'police_digital_ids',
-              'digital_ids',
-              'police_members',
-              'officers',
-              'members',
-              'employees',
-              'ids',
-            ])
-          );
-          const perColMaps = new Map<string, Map<string, PoliceDigitalIdRecord>>();
-          const rebuildExternalMap = () => {
-            const combined = new Map<string, PoliceDigitalIdRecord>();
-            perColMaps.forEach((m) => m.forEach((v, k) => combined.set(k, v)));
-            policeIdExternalMapRef.current = combined;
-            setPoliceIdSyncStatus('synced');
-            syncMergedPoliceIdsToState();
-          };
-
-          candidateCols.forEach((colName) => {
-            try {
-              const unsub = onSnapshot(
-                collection(extDb, colName),
-                (snap) => {
-                  const colMap = new Map<string, PoliceDigitalIdRecord>();
-                  snap.forEach((d) => {
-                    const rec = normalizeRawPoliceIdDoc(d.id, d.data());
-                    if (rec.digitalIdNumber && rec.fullName) {
-                      colMap.set(rec.digitalIdNumber.toLowerCase(), rec);
-                    }
-                  });
-                  perColMaps.set(colName, colMap);
-                  rebuildExternalMap();
-                },
-                () => {}
-              );
-              unsubExternalList.push(unsub);
-            } catch {}
+        const extAuth = getPoliceIdAuth();
+        if (extAuth) {
+          if (!extAuth.currentUser) {
+            await ensurePoliceIdSignedIn();
+          }
+          const initialEmail =
+            extAuth.currentUser && !extAuth.currentUser.isAnonymous
+              ? extAuth.currentUser.email || null
+              : null;
+          setPoliceIdAuthEmail(initialEmail);
+          unsubExternalAuth = onAuthStateChanged(extAuth, (fbUser) => {
+            setPoliceIdAuthEmail(fbUser && !fbUser.isAnonymous ? fbUser.email || null : null);
           });
+        }
+        if (extDb) {
+          const isBgPoliceId = policeIdConnection.projectId === 'bg-police-id-system';
+          const primaryCol = policeIdConnection.collectionName?.trim() || 'ids';
+          const candidateCols = Array.from(
+            new Set(
+              isBgPoliceId
+                ? ['ids', primaryCol]
+                : [
+                    primaryCol,
+                    'ids',
+                    'police_digital_ids',
+                    'digital_ids',
+                    'police_members',
+                    'officers',
+                    'members',
+                    'employees',
+                  ]
+            )
+          );
+          const isNamedExtStaff = Boolean(extAuth?.currentUser && !extAuth.currentUser.isAnonymous);
+
+          if (!isNamedExtStaff && isBgPoliceId) {
+            // Anonymous QR/Armory verification mode: bg-police-id-system strictly caps list queries to limit(1).
+            // Probe a single limit(1) read rather than attempting an unbounded collection listener.
+            try {
+              await getDocs(query(collection(extDb, primaryCol), limit(1)));
+              if (!cancelled) {
+                setPoliceIdSyncStatus('synced');
+                setPoliceIdError(null);
+              }
+            } catch (err: any) {
+              if (!cancelled) {
+                if (err?.code === 'permission-denied') {
+                  setPoliceIdError(
+                    `ከውጪው የፖሊስ ዲጂታል መታወቂያ ዳታቤዝ (${policeIdConnection.projectId}/${primaryCol}) ማንበብ ተከልክሏል (permission-denied)፡፡`
+                  );
+                }
+                setPoliceIdSyncStatus('offline');
+              }
+            }
+          } else {
+            const perColMaps = new Map<string, Map<string, PoliceDigitalIdRecord>>();
+            let anySuccess = false;
+            let lastErrCode: string | null = null;
+
+            const rebuildExternalMap = () => {
+              const combined = new Map<string, PoliceDigitalIdRecord>();
+              perColMaps.forEach((m) => m.forEach((v, k) => combined.set(k, v)));
+              policeIdExternalMapRef.current = combined;
+              setPoliceIdSyncStatus('synced');
+              setPoliceIdError(null);
+              syncMergedPoliceIdsToState();
+            };
+
+            candidateCols.forEach((colName) => {
+              try {
+                const unsub = onSnapshot(
+                  collection(extDb, colName),
+                  (snap) => {
+                    anySuccess = true;
+                    const colMap = new Map<string, PoliceDigitalIdRecord>();
+                    snap.forEach((d) => {
+                      const raw = d.data();
+                      if (raw?.deleted === true) return;
+                      const rec = normalizeRawPoliceIdDoc(d.id, raw);
+                      if (rec.digitalIdNumber && rec.fullName) {
+                        colMap.set(rec.digitalIdNumber.toLowerCase(), rec);
+                      }
+                    });
+                    perColMaps.set(colName, colMap);
+                    rebuildExternalMap();
+                  },
+                  async (err: any) => {
+                    lastErrCode = err?.code || err?.message || 'unknown';
+                    if (!anySuccess && colName === primaryCol) {
+                      if (lastErrCode === 'permission-denied') {
+                        // Fallback check: can we perform limit(1) lookup even if full collection list is restricted?
+                        try {
+                          await getDocs(query(collection(extDb, primaryCol), limit(1)));
+                          if (!cancelled) {
+                            setPoliceIdSyncStatus('synced');
+                            setPoliceIdError(null);
+                          }
+                          return;
+                        } catch {}
+                        if (!cancelled) {
+                          setPoliceIdError(
+                            `ከውጪው የፖሊስ ዲጂታል መታወቂያ ዳታቤዝ (${policeIdConnection.projectId}/${colName}) ማንበብ ተከልክሏል (permission-denied)፡፡`
+                          );
+                        }
+                      }
+                      if (!cancelled) setPoliceIdSyncStatus('offline');
+                    }
+                  }
+                );
+                unsubExternalList.push(unsub);
+              } catch {}
+            });
+          }
         } else {
           setPoliceIdSyncStatus('offline');
         }
@@ -1596,6 +1811,7 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     return () => {
       cancelled = true;
       if (unsubPrimaryPolice) unsubPrimaryPolice();
+      if (unsubExternalAuth) unsubExternalAuth();
       unsubExternalList.forEach((u) => u());
     };
   }, [
@@ -1603,6 +1819,7 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     policeIdConnection.apiKey,
     policeIdConnection.projectId,
     policeIdConnection.collectionName,
+    policeIdAuthRevision,
   ]);
 
   // Auto-sync Police Digital ID Renewals / Expirations onto linked Firearm Permits & Armory Weapons
@@ -2128,6 +2345,26 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         console.warn('Auto watermark generation notice:', err);
       }
     }
+
+    // Ensure every asset string safely fits within Firestore's 1MB single-document limit
+    const assetKeys: Array<keyof SystemBranding> = [
+      'policeLogo',
+      'watermarkLogo',
+      'bgrsFlag',
+      'ethiopiaFlag',
+      'officialStampSeal',
+      'defaultApproverSignature',
+      'defaultRegistrarSignature',
+    ];
+    for (const k of assetKeys) {
+      const val = finalUpdate[k];
+      if (typeof val === 'string' && val.startsWith('data:image/') && !val.startsWith('data:image/svg+xml') && val.length > 650000) {
+        try {
+          (finalUpdate as any)[k] = await compressImage(val, 640, 640, 0.84);
+        } catch {}
+      }
+    }
+
     const updated = { ...branding, ...finalUpdate };
     setBranding(updated);
 
@@ -2136,6 +2373,11 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     try {
       localStorage.setItem(STORAGE_KEYS.BRANDING, JSON.stringify(updated));
     } catch {}
+
+    if (!db) {
+      setFirestoreStatus('offline');
+      return false;
+    }
 
     // Save to Firestore with individual asset document protection to guarantee no 1MB limit blockage
     try {
@@ -2149,13 +2391,14 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         { key: 'defaultRegistrarSignature', docId: 'asset_registrarSig' },
       ];
 
+      const nowIso = new Date().toISOString();
       for (const item of assetMap) {
         if (finalUpdate[item.key]) {
           await setDoc(
             doc(db, 'system_config', item.docId),
-            { value: finalUpdate[item.key], updatedAt: new Date().toISOString() },
+            { value: finalUpdate[item.key], updatedAt: nowIso },
             { merge: true }
-          ).catch((e) => console.warn(`Sub-asset ${item.docId} write warning:`, e));
+          );
         }
       }
 
@@ -2166,13 +2409,14 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         processNameAm: updated.processNameAm,
         processNameEn: updated.processNameEn,
         contactPhone: updated.contactPhone,
-        updatedAt: new Date().toISOString(),
+        updatedAt: nowIso,
       };
       await setDoc(doc(db, 'system_config', 'armory_branding'), metaDoc, { merge: true });
       setFirestoreStatus('synced');
       return true;
     } catch (err) {
       console.warn('Firestore branding update notice:', err);
+      setFirestoreStatus('offline');
       return false;
     }
   };
@@ -2182,7 +2426,14 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     await idbSet('armory_branding_v2', DEFAULT_BRANDING);
     try {
       localStorage.setItem(STORAGE_KEYS.BRANDING, JSON.stringify(DEFAULT_BRANDING));
-      
+    } catch {}
+
+    if (!db) {
+      setFirestoreStatus('offline');
+      return false;
+    }
+
+    try {
       const assetMap: Array<{ key: keyof SystemBranding; docId: string }> = [
         { key: 'policeLogo', docId: 'asset_policeLogo' },
         { key: 'watermarkLogo', docId: 'asset_watermarkLogo' },
@@ -2193,12 +2444,13 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         { key: 'defaultRegistrarSignature', docId: 'asset_registrarSig' },
       ];
 
+      const nowIso = new Date().toISOString();
       for (const item of assetMap) {
         await setDoc(
           doc(db, 'system_config', item.docId),
-          { value: DEFAULT_BRANDING[item.key], updatedAt: new Date().toISOString() },
+          { value: DEFAULT_BRANDING[item.key], updatedAt: nowIso },
           { merge: true }
-        ).catch(() => {});
+        );
       }
 
       await setDoc(doc(db, 'system_config', 'armory_branding'), {
@@ -2207,13 +2459,14 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         processNameAm: DEFAULT_BRANDING.processNameAm,
         processNameEn: DEFAULT_BRANDING.processNameEn,
         contactPhone: DEFAULT_BRANDING.contactPhone,
-        updatedAt: new Date().toISOString(),
+        updatedAt: nowIso,
       }, { merge: true });
 
       setFirestoreStatus('synced');
       return true;
     } catch (err) {
       console.warn('Firestore branding reset notice:', err);
+      setFirestoreStatus('offline');
       return false;
     }
   };
@@ -2223,9 +2476,27 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setFirestoreStatus('syncing');
     if (partnerDb) setPartnerSyncStatus('syncing');
     try {
-      const [primarySnap, partnerSnap] = await Promise.all([
-        db ? getDocs(collection(db, 'firearms_records')).catch(() => null) : Promise.resolve(null),
-        partnerDb ? getDocs(collection(partnerDb, 'firearms_records')).catch(() => null) : Promise.resolve(null),
+      const fetchColServerFirst = (client: any, colName: string) =>
+        getDocsFromServer(collection(client, colName)).catch(() => getDocs(collection(client, colName))).catch(() => null);
+
+      const [
+        primarySnap,
+        partnerSnap,
+        armPrimarySnap,
+        armPartnerSnap,
+        ammoPrimarySnap,
+        ammoPartnerSnap,
+        configSnap,
+        policePrimarySnap,
+      ] = await Promise.all([
+        db ? fetchColServerFirst(db, 'firearms_records') : Promise.resolve(null),
+        partnerDb ? fetchColServerFirst(partnerDb, 'firearms_records') : Promise.resolve(null),
+        db ? fetchColServerFirst(db, 'commission_armory') : Promise.resolve(null),
+        partnerDb ? fetchColServerFirst(partnerDb, 'commission_armory') : Promise.resolve(null),
+        db ? fetchColServerFirst(db, 'ammunition_stock') : Promise.resolve(null),
+        partnerDb ? fetchColServerFirst(partnerDb, 'ammunition_stock') : Promise.resolve(null),
+        db ? fetchColServerFirst(db, 'system_config') : Promise.resolve(null),
+        db ? fetchColServerFirst(db, 'police_digital_ids') : Promise.resolve(null),
       ]);
 
       if (primarySnap) {
@@ -2247,7 +2518,6 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         partnerMapRef.current = nextPartner;
         setPartnerSyncStatus('synced');
 
-        // Reconcile differences across both databases
         nextPartner.forEach((rec, id) => {
           const pRec = primaryMapRef.current.get(id);
           if (!pRec || getRecordTimestampMs(rec) > getRecordTimestampMs(pRec)) {
@@ -2266,20 +2536,60 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       syncMergedRecordsToState();
 
-      if (db) {
-        const brandingSnap = await getDoc(doc(db, 'system_config', 'armory_branding')).catch(() => null);
-        if (brandingSnap && brandingSnap.exists()) {
-          const bData = brandingSnap.data() as Partial<SystemBranding>;
-          setBranding((prev) => {
-            const updated = {
-              ...prev,
-              ...bData,
-              watermarkLogo: bData.watermarkLogo || prev.watermarkLogo || DEFAULT_POLICE_WATERMARK,
-            };
-            idbSet('armory_branding_v2', updated);
-            return updated;
-          });
-        }
+      if (armPrimarySnap) {
+        const nextArm = new Map<string, ArmoryWeapon>();
+        armPrimarySnap.forEach((d) => {
+          const w = d.data() as ArmoryWeapon;
+          nextArm.set(w.id, w);
+        });
+        armoryPrimaryMapRef.current = nextArm;
+      }
+      if (armPartnerSnap) {
+        const nextArmPt = new Map<string, ArmoryWeapon>();
+        armPartnerSnap.forEach((d) => {
+          const w = d.data() as ArmoryWeapon;
+          nextArmPt.set(w.id, w);
+        });
+        armoryPartnerMapRef.current = nextArmPt;
+      }
+      if (armPrimarySnap || armPartnerSnap) {
+        syncMergedArmoryToState();
+      }
+
+      if (ammoPrimarySnap) {
+        const nextAmmo = new Map<string, AmmunitionStock>();
+        ammoPrimarySnap.forEach((d) => {
+          const a = d.data() as AmmunitionStock;
+          nextAmmo.set(a.id, a);
+        });
+        ammoPrimaryMapRef.current = nextAmmo;
+      }
+      if (ammoPartnerSnap) {
+        const nextAmmoPt = new Map<string, AmmunitionStock>();
+        ammoPartnerSnap.forEach((d) => {
+          const a = d.data() as AmmunitionStock;
+          nextAmmoPt.set(a.id, a);
+        });
+        ammoPartnerMapRef.current = nextAmmoPt;
+      }
+      if (ammoPrimarySnap || ammoPartnerSnap) {
+        syncMergedAmmoToState();
+      }
+
+      if (policePrimarySnap) {
+        const nextPol = new Map<string, PoliceDigitalIdRecord>();
+        policePrimarySnap.forEach((d) => {
+          const raw = d.data();
+          if (raw?.deleted === true) return;
+          const rec = normalizeRawPoliceIdDoc(d.id, raw);
+          nextPol.set(rec.digitalIdNumber.toLowerCase(), rec);
+        });
+        policeIdPrimaryMapRef.current = nextPol;
+        syncMergedPoliceIdsToState();
+      }
+
+      if (configSnap) {
+        applySystemConfigSnapshot(configSnap);
       }
     } catch (err) {
       console.warn('Manual refresh notice:', err);
@@ -3149,7 +3459,7 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       nextExpDate.setFullYear(nextExpDate.getFullYear() + 1);
       const standardExpStr = nextExpDate.toISOString().split('T')[0];
       const finalExpiryDate = isPoliceMember
-        ? livePoliceId?.expiryDate || target.policeIdExpiryDate || standardExpStr
+        ? (livePoliceId ? livePoliceId.expiryDate || '' : target.policeIdExpiryDate || '')
         : standardExpStr;
       const finalPoliceStatus = livePoliceId?.status || target.policeIdStatus || (isPoliceMember ? 'ACTIVE' : undefined);
 
@@ -3929,61 +4239,169 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   };
 
   const lookupPoliceDigitalId = async (digitalIdNumber: string): Promise<PoliceDigitalIdRecord | null> => {
-    const clean = (digitalIdNumber || '').trim().toLowerCase();
+    const rawTrimmed = (digitalIdNumber || '').trim();
+    const clean = rawTrimmed.toLowerCase();
     if (!clean) return null;
+    const cleanCompact = clean.replace(/[\s\-_]/g, '');
+    setPoliceIdError(null);
 
-    const localMatch = policeDigitalIds.find(
-      (p) => (p.digitalIdNumber || '').trim().toLowerCase() === clean
-    );
-    if (localMatch) return localMatch;
+    const localMatch =
+      policeDigitalIds.find((p) => (p.digitalIdNumber || '').trim().toLowerCase() === clean) ||
+      policeDigitalIds.find(
+        (p) => (p.digitalIdNumber || '').trim().toLowerCase().replace(/[\s\-_]/g, '') === cleanCompact
+      );
 
-    // Live check across external Police Digital ID DB, primary DB, and partner DB
-    const extDb = getPoliceIdDb();
-    const dbsToCheck: Array<{ client: any; cols: string[] }> = [];
+    // Ensure external Police Digital ID Firebase client & anonymous/staff auth are ready
+    let extDb = getPoliceIdDb();
+    if (!extDb && policeIdConnection.enabled && policeIdConnection.apiKey && policeIdConnection.projectId) {
+      extDb = await initPoliceIdFirebaseClient(policeIdConnection);
+    }
     if (extDb) {
+      await ensurePoliceIdSignedIn();
+    }
+
+    const isBgPoliceId = policeIdConnection.projectId === 'bg-police-id-system';
+    const dbsToCheck: Array<{ client: any; cols: string[]; isExternal: boolean }> = [];
+    if (extDb) {
+      const configuredCol = policeIdConnection.collectionName?.trim() || 'ids';
       dbsToCheck.push({
         client: extDb,
-        cols: [
-          policeIdConnection.collectionName?.trim() || 'police_digital_ids',
-          'police_digital_ids',
-          'digital_ids',
-          'police_members',
-          'officers',
-          'members',
-          'employees',
-          'ids',
-        ],
+        isExternal: true,
+        cols: isBgPoliceId
+          ? [configuredCol || 'ids', 'ids']
+          : [
+              configuredCol,
+              'ids',
+              'police_digital_ids',
+              'digital_ids',
+              'police_members',
+              'officers',
+              'members',
+              'employees',
+            ],
       });
     }
-    if (db) dbsToCheck.push({ client: db, cols: ['police_digital_ids'] });
-    if (partnerDb) dbsToCheck.push({ client: partnerDb, cols: ['police_digital_ids'] });
+    if (db) dbsToCheck.push({ client: db, cols: ['police_digital_ids'], isExternal: false });
+    if (partnerDb) dbsToCheck.push({ client: partnerDb, cols: ['police_digital_ids'], isExternal: false });
+
+    const candidates = Array.from(new Set([rawTrimmed, rawTrimmed.toUpperCase(), rawTrimmed.toLowerCase()]));
+    let lastExtPermissionError: string | null = null;
+    let anyExternalQueryAllowed = false;
+
+    const cacheAndReturn = (matched: PoliceDigitalIdRecord): PoliceDigitalIdRecord => {
+      policeIdExternalMapRef.current.set(matched.digitalIdNumber.toLowerCase(), matched);
+      setPoliceDigitalIds((prev) => {
+        const exists = prev.some(
+          (p) => p.digitalIdNumber.toLowerCase() === matched.digitalIdNumber.toLowerCase()
+        );
+        return exists
+          ? prev.map((p) =>
+              p.digitalIdNumber.toLowerCase() === matched.digitalIdNumber.toLowerCase() ? matched : p
+            )
+          : [matched, ...prev];
+      });
+      setPoliceIdError(null);
+      setPoliceIdSyncStatus('synced');
+      return matched;
+    };
 
     for (const target of dbsToCheck) {
       for (const colName of Array.from(new Set(target.cols))) {
+        const colRef = collection(target.client, colName);
+
+        // 1. Targeted indexed queries strictly capped with limit(1) (matches bg-police-id-system rules)
+        const queryFields =
+          target.isExternal && isBgPoliceId
+            ? ['id_number', 'badge_number']
+            : ['id_number', 'digitalIdNumber', 'badge_number', 'policeIdNumber', 'idNumber'];
+        for (const field of queryFields) {
+          for (const cand of candidates) {
+            try {
+              const qSnap = await getDocs(query(colRef, where(field, '==', cand), limit(1)));
+              if (target.isExternal) anyExternalQueryAllowed = true;
+              if (!qSnap.empty) {
+                for (const d of qSnap.docs) {
+                  const raw = d.data();
+                  if (raw?.deleted === true) continue;
+                  const norm = normalizeRawPoliceIdDoc(d.id, raw);
+                  if (norm.digitalIdNumber) {
+                    return cacheAndReturn(norm);
+                  }
+                }
+              }
+            } catch (err: any) {
+              if (target.isExternal && err?.code === 'permission-denied') {
+                lastExtPermissionError = err?.code;
+              }
+            }
+          }
+        }
+
+        // 2. Direct document ID lookup (/ids/{id_number})
+        for (const cand of candidates) {
+          try {
+            const dRef = doc(target.client, colName, cand);
+            const dSnap = await getDocFromServer(dRef).catch(() => getDoc(dRef));
+            if (target.isExternal) anyExternalQueryAllowed = true;
+            if (dSnap.exists()) {
+              const raw = dSnap.data();
+              if (raw?.deleted !== true) {
+                const norm = normalizeRawPoliceIdDoc(dSnap.id, raw);
+                if (norm.digitalIdNumber) {
+                  return cacheAndReturn(norm);
+                }
+              }
+            }
+          } catch (err: any) {
+            if (target.isExternal && err?.code === 'permission-denied') {
+              lastExtPermissionError = err?.code;
+            }
+          }
+        }
+
+        // 3. Full collection scan fallback (for staff / primary DB)
         try {
-          const snap = await getDocs(collection(target.client, colName));
+          const snap = await getDocsFromServer(colRef).catch(() => getDocs(colRef));
+          if (target.isExternal) anyExternalQueryAllowed = true;
           let matched: PoliceDigitalIdRecord | null = null;
           snap.forEach((d) => {
-            const norm = normalizeRawPoliceIdDoc(d.id, d.data());
-            if (norm.digitalIdNumber.toLowerCase() === clean) {
+            if (matched) return;
+            const raw = d.data();
+            if (raw?.deleted === true) return;
+            const norm = normalizeRawPoliceIdDoc(d.id, raw);
+            const normId = norm.digitalIdNumber.toLowerCase();
+            const badge = String(raw?.badge_number || '').trim().toLowerCase();
+            if (
+              normId === clean ||
+              badge === clean ||
+              normId.replace(/[\s\-_]/g, '') === cleanCompact
+            ) {
               matched = norm;
             }
           });
           if (matched) {
-            setPoliceDigitalIds((prev) => {
-              const exists = prev.some(
-                (p) => p.digitalIdNumber.toLowerCase() === matched!.digitalIdNumber.toLowerCase()
-              );
-              return exists
-                ? prev.map((p) =>
-                    p.digitalIdNumber.toLowerCase() === matched!.digitalIdNumber.toLowerCase() ? matched! : p
-                  )
-                : [matched!, ...prev];
-            });
-            return matched;
+            return cacheAndReturn(matched);
           }
-        } catch {}
+        } catch (err: any) {
+          if (target.isExternal && err?.code === 'permission-denied') {
+            lastExtPermissionError = err?.code;
+          }
+        }
       }
+    }
+
+    if (localMatch) {
+      return localMatch;
+    }
+
+    if (anyExternalQueryAllowed) {
+      setPoliceIdSyncStatus('synced');
+      setPoliceIdError(null);
+    } else if (lastExtPermissionError === 'permission-denied') {
+      setPoliceIdError(
+        `ከውጪው የፖሊስ ዲጂታል መታወቂያ ዳታቤዝ (${policeIdConnection.projectId}) ማንበብ ተከልክሏል (Firestore permission-denied)፡፡ በbg-police-id-system Firestore Rules ውስጥ '/ids' ለማንበብ እንዲፈቀድ ያድርጉ፡፡`
+      );
+      setPoliceIdSyncStatus('offline');
     }
 
     return null;
@@ -4042,6 +4460,41 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       lastRenewedAt: status === 'ACTIVE' ? now : existing.lastRenewedAt,
     });
     return true;
+  };
+
+  const signInPoliceIdSystem = async (
+    email: string,
+    password: string
+  ): Promise<{ success: boolean; message: string }> => {
+    if (!policeIdConnection.enabled) {
+      return { success: false, message: 'የውጪው የፖሊስ ዲጂታል መታወቂያ ግንኙነት አልነቃም፡፡' };
+    }
+    if (!getPoliceIdDb()) {
+      await initPoliceIdFirebaseClient(policeIdConnection);
+    }
+    const res = await signInPoliceIdAuth(email, password);
+    if (res.ok) {
+      setPoliceIdAuthEmail(res.email || email.trim());
+      setPoliceIdError(null);
+      setPoliceIdAuthRevision((n) => n + 1);
+      return {
+        success: true,
+        message: `በ${res.email || email.trim()} ወደ bg-police-id-system በተሳካ ሁኔታ ተገብቷል!`,
+      };
+    }
+    return {
+      success: false,
+      message:
+        res.error === 'auth/invalid-credential' || res.error === 'auth/wrong-password' || res.error === 'auth/user-not-found'
+          ? 'የbg-police-id-system ኢሜይል ወይም የይለፍ ቃል ትክክል አይደለም፡፡'
+          : `መግባት አልተቻለም (${res.error || 'ስህተት'})`,
+    };
+  };
+
+  const signOutPoliceIdSystem = async (): Promise<void> => {
+    await signOutPoliceIdAuth();
+    setPoliceIdAuthEmail(null);
+    setPoliceIdAuthRevision((n) => n + 1);
   };
 
   const connectPoliceIdDatabase = async (config: PoliceIdFirebaseConfig): Promise<boolean> => {
@@ -4171,6 +4624,10 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         policeDigitalIds,
         policeIdConnection,
         policeIdSyncStatus,
+        policeIdError,
+        policeIdAuthEmail,
+        signInPoliceIdSystem,
+        signOutPoliceIdSystem,
         branding,
         firestoreStatus,
         partnerSyncStatus,

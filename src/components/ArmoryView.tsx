@@ -46,6 +46,9 @@ import {
   ArrowRight,
   ArrowLeft,
   PlusCircle,
+  KeyRound,
+  LogIn,
+  Loader2,
 } from 'lucide-react';
 
 interface ArmoryViewProps {
@@ -131,6 +134,9 @@ export const ArmoryView: React.FC<ArmoryViewProps> = ({
     ammunitionStock,
     branding,
     policeDigitalIds,
+    policeIdError,
+    policeIdAuthEmail,
+    signInPoliceIdSystem,
     lookupPoliceDigitalId,
     getNextArmoryRegistryNumber,
     addArmoryWeapon,
@@ -189,6 +195,10 @@ export const ArmoryView: React.FC<ArmoryViewProps> = ({
   const [dispatchLookingUpPolice, setDispatchLookingUpPolice] = useState(false);
   const [dispatchVerifiedPoliceId, setDispatchVerifiedPoliceId] = useState<PoliceDigitalIdRecord | null>(null);
   const [dispatchPoliceLookupErr, setDispatchPoliceLookupErr] = useState<string | null>(null);
+  const [extAuthEmail, setExtAuthEmail] = useState('');
+  const [extAuthPassword, setExtAuthPassword] = useState('');
+  const [extAuthLoading, setExtAuthLoading] = useState(false);
+  const [extAuthFeedback, setExtAuthFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [dispatchFaydaId, setDispatchFaydaId] = useState('');
   const [dispatchFaydaFront, setDispatchFaydaFront] = useState('');
   const [dispatchFaydaBack, setDispatchFaydaBack] = useState('');
@@ -1906,9 +1916,68 @@ export const ArmoryView: React.FC<ArmoryViewProps> = ({
                       </div>
                     )}
 
-                    {dispatchPoliceLookupErr && (
-                      <div className="rounded-lg border border-rose-200 bg-rose-50 p-2.5 text-[11px] font-bold text-rose-800">
-                        {dispatchPoliceLookupErr}
+                    {(dispatchPoliceLookupErr || policeIdError) && (
+                      <div className="space-y-2.5">
+                        <div className="rounded-lg border border-rose-200 bg-rose-50 p-2.5 text-[11px] font-bold text-rose-800">
+                          {policeIdError || dispatchPoliceLookupErr}
+                        </div>
+
+                        {(policeIdError || '').includes('permission-denied') && !policeIdAuthEmail && (
+                          <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 space-y-2">
+                            <div className="flex items-center gap-1.5 text-[11px] font-black text-[#0B2240]">
+                              <KeyRound className="h-3.5 w-3.5 text-amber-700" />
+                              <span>በbg-police-id-system አካውንት ይግቡና መታወቂያውን ያንብቡ</span>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                              <input
+                                type="email"
+                                value={extAuthEmail}
+                                onChange={(e) => setExtAuthEmail(e.target.value)}
+                                placeholder="ኢሜይል..."
+                                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px]"
+                              />
+                              <input
+                                type="password"
+                                value={extAuthPassword}
+                                onChange={(e) => setExtAuthPassword(e.target.value)}
+                                placeholder="የይለፍ ቃል..."
+                                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px]"
+                              />
+                              <button
+                                type="button"
+                                disabled={extAuthLoading || !extAuthEmail.trim() || !extAuthPassword}
+                                onClick={async () => {
+                                  setExtAuthLoading(true);
+                                  setExtAuthFeedback(null);
+                                  const res = await signInPoliceIdSystem(extAuthEmail, extAuthPassword);
+                                  setExtAuthLoading(false);
+                                  setExtAuthFeedback({ ok: res.success, text: res.message });
+                                  if (res.success) {
+                                    setExtAuthPassword('');
+                                    if (dispatchPoliceIdQuery.trim()) {
+                                      await handleDispatchPoliceLookup();
+                                    }
+                                  }
+                                }}
+                                className="flex items-center justify-center gap-1 rounded-lg bg-[#0B2240] px-3 py-1.5 text-[11px] font-bold text-white hover:bg-[#13345E] disabled:opacity-50 cursor-pointer"
+                              >
+                                {extAuthLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <LogIn className="h-3.5 w-3.5 text-amber-400" />}
+                                <span>ግባና ፈልግ</span>
+                              </button>
+                            </div>
+                            {extAuthFeedback && (
+                              <div
+                                className={`rounded border p-1.5 text-[10.5px] font-bold ${
+                                  extAuthFeedback.ok
+                                    ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                                    : 'border-rose-200 bg-rose-50 text-rose-900'
+                                }`}
+                              >
+                                {extAuthFeedback.text}
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
                     )}
 

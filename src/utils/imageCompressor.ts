@@ -40,13 +40,47 @@ export async function compressImage(
       ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(img, 0, 0, width, height);
 
-      // SVG or Data URL with alpha: use PNG if transparent, else JPEG
+      // SVG or Data URL with alpha: use PNG if transparent, else JPEG; automatically switch to WebP/smaller scale if PNG exceeds Firestore doc safety limit (~550KB)
       const isPng =
         (fileOrDataUrl instanceof File && (fileOrDataUrl.type === 'image/png' || fileOrDataUrl.type === 'image/webp')) ||
-        (typeof fileOrDataUrl === 'string' && fileOrDataUrl.startsWith('data:image/png'));
+        (typeof fileOrDataUrl === 'string' && (fileOrDataUrl.startsWith('data:image/png') || fileOrDataUrl.startsWith('data:image/webp')));
 
+      const MAX_SAFE_DATA_URL_LEN = 550000;
       const outputFormat = isPng ? 'image/png' : 'image/jpeg';
-      const result = canvas.toDataURL(outputFormat, quality);
+      let result = canvas.toDataURL(outputFormat, quality);
+
+      if (result.length > MAX_SAFE_DATA_URL_LEN) {
+        // First try WebP (preserves transparency with much smaller size)
+        const webpResult = canvas.toDataURL('image/webp', Math.min(quality, 0.88));
+        if (webpResult.startsWith('data:image/webp') && webpResult.length < result.length) {
+          result = webpResult;
+        }
+      }
+
+      // If still over budget, step down scale/quality
+      let scale = 0.8;
+      while (result.length > MAX_SAFE_DATA_URL_LEN && scale >= 0.35) {
+        const sw = Math.max(120, Math.round(width * scale));
+        const sh = Math.max(120, Math.round(height * scale));
+        const smallCanvas = document.createElement('canvas');
+        smallCanvas.width = sw;
+        smallCanvas.height = sh;
+        const sCtx = smallCanvas.getContext('2d');
+        if (!sCtx) break;
+        sCtx.imageSmoothingEnabled = true;
+        sCtx.imageSmoothingQuality = 'high';
+        sCtx.drawImage(img, 0, 0, sw, sh);
+
+        const webpTry = smallCanvas.toDataURL('image/webp', 0.82);
+        const jpegTry = smallCanvas.toDataURL('image/jpeg', 0.82);
+        if (isPng && webpTry.startsWith('data:image/webp') && webpTry.length <= MAX_SAFE_DATA_URL_LEN) {
+          result = webpTry;
+          break;
+        }
+        result = jpegTry.length < webpTry.length ? jpegTry : webpTry;
+        scale -= 0.15;
+      }
+
       resolve(result);
     };
 
